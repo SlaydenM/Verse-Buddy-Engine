@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug Engine (GDB)",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "/build-debug/server",
+      "cwd": "/app",
+      "MIMode": "gdb",
+      "preLaunchTask": "build-debug",
+      "setupCommands": [
+        { "text": "-enable-pretty-printing", "ignoreFailures": true }
+      ]
+    }
+  ]
+}

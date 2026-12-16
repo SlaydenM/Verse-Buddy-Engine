@@ -1,0 +1,6 @@
+{ 
+    "files.autoSave": "afterDelay", 
+    "[cpp]": {
+        "files.autoSave": "off"
+    },
+}
