@@ -15,6 +15,7 @@ RUN apt-get update && apt-get install -y \
     curl \
     libssl-dev \
     entr \
+    libboost-dev \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -26,4 +27,4 @@ RUN cmake -S /app -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 EXPOSE 8080
 
 # Replace "server" with your CMake executable target name
-CMD ["/build/server"]
+CMD ["/build/health_check"]
