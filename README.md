@@ -17,6 +17,7 @@ Backend audio streaming service
 
 **Run Iterative Compile After File Save**  
 - `find /app/src -type f | entr -r sh -c "cmake --build /build -j && /build/server"`
+- `find /app/src /app/src/state -type f | entr -r sh -c "cmake --build /build -j && /build/server"`
 - `docker compose exec -it engine find /app/src -type f | entr -r sh -c "cmake --build /build -j && /build/server"`
 
 **Kill the server**  

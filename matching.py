@@ -3,7 +3,7 @@ from typing import List, Optional, Tuple
 
 
 @dataclass
-class MatchSegment:
+class Segment:
     """Represents one contiguous aligned chunk of pattern P inside target T."""
     p_start: int      # 0-based start index in P (inclusive)
     p_end: int        # 0-based end index in P (exclusive)
@@ -17,7 +17,7 @@ class MatchSegment:
 class AlignmentResult:
     """Full output of the spliced semi-global alignment."""
     score: int
-    segments: List[MatchSegment]
+    segments: List[Segment]
 
 
 # Backpointer operation codes
@@ -138,7 +138,7 @@ def spliced_semi_global_align(
             best_end_col = j
 
     # Backtrack from (M, best_end_col) to row 0, splitting into segments on every OP_JUMP
-    segments: List[MatchSegment] = []
+    segments: List[Segment] = []
     i, j = M, best_end_col
 
     # Buffers for the current segment (built in reverse, then flipped)
@@ -150,7 +150,7 @@ def spliced_semi_global_align(
     def flush_segment(p_start: int, t_start: int) -> None:
         if p_buf or t_buf:
             segments.append(
-                MatchSegment(
+                Segment(
                     p_start=p_start,
                     p_end=seg_p_end,
                     t_start=t_start,

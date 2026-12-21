@@ -15,9 +15,17 @@ RUN apt-get update && apt-get install -y \
     curl \
     libssl-dev \
     entr \
+    bzip2 \
     libboost-dev \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+# Download pre-built sherpa-onnx v2.0.4 C/C++ shared libs + headers
+RUN mkdir -p /opt/sherpa-onnx && \
+    curl -L https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared.tar.bz2 \
+    | tar -xjf - -C /opt/sherpa-onnx --strip-components=1 && \
+    echo "/opt/sherpa-onnx/lib" > /etc/ld.so.conf.d/sherpa-onnx.conf && \
+    ldconfig
 
 # Copy source and perform an out-of-source build into /build
 COPY . /app
