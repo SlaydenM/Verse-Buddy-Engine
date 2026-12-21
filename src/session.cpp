@@ -1,6 +1,6 @@
 #include "session.hpp"
-#include "GlobalState.hpp"
-#include "asr.hpp"
+#include "global_state.hpp"
+#include "json_util.hpp"
 
 #include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
@@ -8,15 +8,10 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
-#include <algorithm>
-#include <cctype>
-#include <cmath>
 #include <deque>
 #include <iostream>
-#include <memory>
 #include <sstream>
 #include <utility>
-#include <vector>
 
 namespace session {
 
@@ -28,135 +23,33 @@ using tcp = boost::asio::ip::tcp;
 
 namespace {
 
-std::string trim_copy(std::string s) {
-    auto is_space = [](unsigned char c) { return std::isspace(c); };
-    s.erase(s.begin(), std::find_if_not(s.begin(), s.end(), is_space));
-    s.erase(std::find_if_not(s.rbegin(), s.rend(), is_space).base(), s.end());
-    return s;
-}
-
-std::string serialize_string(const std::string& val) {
-    return "\"" + asr::json_escape(val) + "\"";
-}
-
-std::string serialize_float(float val) {
-    if (!std::isfinite(val)) {
-        return "null";
+std::vector<std::string> splitWhitespace(const std::string& text) {
+    std::vector<std::string> out;
+    std::istringstream iss(text);
+    std::string w;
+    while (iss >> w) {
+        out.push_back(std::move(w));
     }
-    std::ostringstream oss;
-    oss << val;
-    return oss.str();
-}
-
-std::string serialize_string_vec(const std::vector<std::string>& vec) {
-    std::string out = "[";
-    for (std::size_t i = 0; i < vec.size(); ++i) {
-        if (i > 0) out += ',';
-        out += serialize_string(vec[i]);
-    }
-    out += ']';
     return out;
 }
 
-std::string serialize_bool_vec(const std::vector<bool>& vec) {
-    std::string out = "[";
-    for (std::size_t i = 0; i < vec.size(); ++i) {
-        if (i > 0) out += ',';
-        out += vec[i] ? "true" : "false";
-    }
-    out += ']';
-    return out;
-}
-
-std::string serialize_char_vec(const std::vector<char>& vec) {
-    std::string out = "[";
-    for (std::size_t i = 0; i < vec.size(); ++i) {
-        if (i > 0) out += ',';
-        out += serialize_string(std::string(1, vec[i]));
-    }
-    out += ']';
-    return out;
-}
-
-std::string serialize_float_vec(const std::vector<float>& vec) {
-    std::string out = "[";
-    for (std::size_t i = 0; i < vec.size(); ++i) {
-        if (i > 0) out += ',';
-        out += serialize_float(vec[i]);
-    }
-    out += ']';
-    return out;
-}
-
-// Compares previous and current snapshots and serializes ONLY changed attributes.
-// Returns an empty string if no attributes changed.
-std::string build_state_diff_json(const GlobalState::Data& prev,
-                                  const GlobalState::Data& curr) {
-    std::vector<std::string> fields;
-
-    if (prev.passageText != curr.passageText) {
-        fields.push_back(R"("passageText":)" + serialize_string(curr.passageText));
-    }
-    if (prev.words != curr.words) {
-        fields.push_back(R"("words":)" + serialize_string_vec(curr.words));
-    }
-    if (prev.spacing != curr.spacing) {
-        fields.push_back(R"("spacing":)" + serialize_string_vec(curr.spacing));
-    }
-    if (prev.order != curr.order) {
-        fields.push_back(R"("order":)" + serialize_bool_vec(curr.order));
-    }
-    if (prev.matches != curr.matches) {
-        fields.push_back(R"("matches":)" + serialize_char_vec(curr.matches));
-    }
-    if (prev.cursorA != curr.cursorA) {
-        fields.push_back(R"("cursorA":)" + std::to_string(curr.cursorA));
-    }
-    if (prev.cursorB != curr.cursorB) {
-        fields.push_back(R"("cursorB":)" + std::to_string(curr.cursorB));
-    }
-    if (prev.challengeScores != curr.challengeScores) {
-        fields.push_back(R"("challengeScores":)" + serialize_float_vec(curr.challengeScores));
-    }
-    if (prev.mastery != curr.mastery) {
-        fields.push_back(R"("mastery":)" + serialize_float(curr.mastery));
-    }
-    if (prev.historicalContext != curr.historicalContext) {
-        fields.push_back(R"("historicalContext":)" + serialize_string(curr.historicalContext));
-    }
-
-    if (fields.empty()) {
-        return {};
-    }
-
-    std::string json = R"({"type":"state_update","changes":{)";
-    for (std::size_t i = 0; i < fields.size(); ++i) {
-        if (i > 0) json += ',';
-        json += fields[i];
-    }
-    json += "}}";
-    return json;
-}
+} // namespace
 
 // ============================================================
-// Per-Client WebSocket Connection
+// Single-Client WebSocket Connection
 // ============================================================
 
-class ClientSession : public std::enable_shared_from_this<ClientSession> {
+class Session::ClientConnection : public std::enable_shared_from_this<ClientConnection> {
 public:
-    ClientSession(tcp::socket socket,
-                  const SherpaOnnxOnlineRecognizer* recognizer,
-                  std::mutex& decode_mtx,
-                  dialogue::DialogueManager& dialogue_manager)
-        : ws_(std::move(socket)),
-          asr_session_(recognizer, decode_mtx),
-          dialogue_manager_(dialogue_manager) {
+    ClientConnection(Session& owner, tcp::socket socket)
+        : owner_(owner), ws_(std::move(socket)) {
         handshake_parser_.header_limit(65536);
         ws_.read_message_max(10 * 1024 * 1024);
     }
 
-    ~ClientSession() {
+    ~ClientConnection() {
         cleanup();
+        owner_.onClientClosed();
     }
 
     void start() {
@@ -170,10 +63,9 @@ public:
             });
     }
 
-    // Thread-safe enqueue from any thread (e.g., GlobalState listeners)
-    void sendText(std::string payload) {
+    void sendDiffJson(std::string diffJson) {
         auto self = shared_from_this();
-        net::post(ws_.get_executor(), [self, msg = std::move(payload)]() mutable {
+        net::post(ws_.get_executor(), [self, msg = std::move(diffJson)]() mutable {
             self->enqueueText(std::move(msg));
         });
     }
@@ -181,7 +73,7 @@ public:
 private:
     void onHttpRead(beast::error_code ec) {
         if (ec) {
-            std::cerr << "[WS Handshake Error] " << ec.message() << std::endl;
+            std::cerr << "[Session] Handshake error: " << ec.message() << std::endl;
             return;
         }
 
@@ -195,15 +87,22 @@ private:
 
     void onAccept(beast::error_code ec) {
         if (ec) {
-            std::cerr << "[WS Accept Error] " << ec.message() << std::endl;
+            std::cerr << "[Session] Accept error: " << ec.message() << std::endl;
             return;
         }
 
-        std::cout << "[WS] Client connected" << std::endl;
+        std::cout << "[Session] Client connected." << std::endl;
 
-        // 1. Send initial acknowledgment
-        enqueueText(R"({"type":"ack","status":"connected","message":"Session established"})");
+        // Subscribe to GlobalState diffs so any updated attribute is pushed to the frontend
+        std::weak_ptr<ClientConnection> weak_self = shared_from_this();
+        diff_sub_id_ = GlobalState::instance().subscribeDiff(
+            [weak_self](const std::string& diffJson) {
+                if (auto self = weak_self.lock()) {
+                    self->sendDiffJson(diffJson);
+                }
+            });
 
+        enqueueText(R"({"type":"ack","status":"connected"})");
         doRead();
     }
 
@@ -219,140 +118,142 @@ private:
 
     void onRead(beast::error_code ec, std::size_t) {
         if (ec) {
+            if (!disconnect_notified_) {
+                disconnect_notified_ = true;
+                if (owner_.handlers_.onDisconnect) {
+                    owner_.handlers_.onDisconnect();
+                }
+            }
             cleanup();
             if (ec == websocket::error::closed || ec == net::error::operation_aborted) {
-                std::cout << "[WS] Client disconnected cleanly" << std::endl;
+                std::cout << "[Session] Client disconnected cleanly." << std::endl;
             } else {
-                std::cerr << "[WS Read Error] " << ec.message() << std::endl;
+                std::cerr << "[Session] Read error: " << ec.message() << std::endl;
             }
             return;
         }
 
         if (ws_.got_binary()) {
-            // 2. ASR binary audio stream
-            if (asr_session_.isActive()) {
-                auto res = asr_session_.processAudio(read_buf_.data().data(), read_buf_.size());
-                if (res.has_transcript) {
-                    enqueueText(asr::format_transcript_json(res.text, res.is_final));
-                }
+            if (owner_.handlers_.onAudio) {
+                owner_.handlers_.onAudio(read_buf_.data().data(), read_buf_.size());
             }
         } else {
-            const std::string raw = beast::buffers_to_string(read_buf_.data());
-            const std::string cmd = trim_copy(raw);
-            std::cout << "[WS Text] Received: " << cmd << std::endl;
-
-            if (!handleTextCommand(cmd)) {
-                // Connection cut requested; stop reading further frames
-                return;
+            const std::string payload = beast::buffers_to_string(read_buf_.data());
+            if (!handleJsonMessage(payload)) {
+                return; // Client requested disconnect
             }
         }
 
         doRead();
     }
 
-    // Returns false if the connection is being closed
-    bool handleTextCommand(const std::string& cmd) {
-        // Input 1: Cut the WebSocket connection
-        if (cmd == "disconnect" || cmd == "close") {
-            enqueueText(R"({"type":"ack","status":"closing"})");
+    // Returns false if the connection is closing
+    bool handleJsonMessage(const std::string& payload) {
+        json::Value msg;
+        try {
+            msg = json::parse(payload);
+        } catch (const std::exception& e) {
+            std::cerr << "[Session] Invalid JSON: " << e.what() << std::endl;
+            enqueueText(R"({"type":"error","message":"Invalid JSON payload"})");
+            return true;
+        }
+
+        if (!msg.isObject() || !msg.contains("type") || !msg.at("type").isString()) {
+            enqueueText(R"({"type":"error","message":"Missing string 'type' field"})");
+            return true;
+        }
+
+        const std::string& type = msg.at("type").asString();
+        std::cout << "[Session] Received message type: " << type << std::endl;
+
+        if (type == "connect") {
+            // Load initial state sent from Laravel/frontend without echoing it back
+            if (msg.contains("state") && msg.at("state").isObject()) {
+                GlobalState::instance().loadFromJson(msg.at("state"), /*notify=*/false);
+            } else {
+                GlobalState::instance().loadFromJson(msg, /*notify=*/false);
+            }
+            if (owner_.handlers_.onConnect) {
+                owner_.handlers_.onConnect();
+            }
+            enqueueText(R"({"type":"ack","event":"connect"})");
+            return true;
+        }
+
+        if (type == "disconnect") {
+            if (!disconnect_notified_) {
+                disconnect_notified_ = true;
+                if (owner_.handlers_.onDisconnect) {
+                    owner_.handlers_.onDisconnect();
+                }
+            }
+            enqueueText(R"({"type":"ack","event":"disconnect"})");
             requestClose();
             return false;
         }
 
-        // Input 2: Start / stop / configure ASR session
-        if (cmd == "start_asr") {
-            asr_session_.start();
-            enqueueText(R"({"type":"ack","asr":"started"})");
-            return true;
-        }
-        if (cmd == "stop_asr") {
-            auto final_res = asr_session_.stop();
-            if (final_res.has_transcript) {
-                enqueueText(asr::format_transcript_json(final_res.text, final_res.is_final));
+        if (type == "start_session") {
+            bool ok = true;
+            if (owner_.handlers_.onStartSession) {
+                ok = owner_.handlers_.onStartSession();
             }
-            enqueueText(R"({"type":"ack","asr":"stopped"})");
+            enqueueText(std::string(R"({"type":"ack","event":"start_session","asr_ready":)") +
+                        (ok ? "true" : "false") + "}");
             return true;
         }
-        const std::string hw_prefix = "hotwords:";
-        if (cmd.rfind(hw_prefix, 0) == 0) {
-            asr_session_.setHotwords(cmd.substr(hw_prefix.size()));
-            enqueueText(R"({"type":"ack","hotwords_loaded":true})");
-            return true;
-        }
-        if (cmd == "reset" || cmd == "stop_session") {
-            auto final_res = asr_session_.reset();
-            if (final_res.has_transcript) {
-                enqueueText(asr::format_transcript_json(final_res.text, final_res.is_final));
+
+        if (type == "stop_session") {
+            if (owner_.handlers_.onStopSession) {
+                owner_.handlers_.onStopSession();
             }
-            enqueueText(R"({"type":"ack","asr":"reset"})");
+            enqueueText(R"({"type":"ack","event":"stop_session"})");
             return true;
         }
 
-        // Input 3: Start / stop GlobalState listener session
-        if (cmd == "start_state") {
-            startStateSession();
-            enqueueText(R"({"type":"ack","state":"started"})");
-            return true;
-        }
-        if (cmd == "stop_state") {
-            stopStateSession();
-            enqueueText(R"({"type":"ack","state":"stopped"})");
+        if (type == "reset") {
+            owner_.reset();
+            enqueueText(R"({"type":"ack","event":"reset"})");
             return true;
         }
 
-        // Input 4: Send preconfigured dialogue response with a fresh timestamp
-        if (cmd == "dialogue" || cmd == "send_dialogue") {
-            enqueueText(dialogue_manager_.buildResponseJson());
+        if (type == "prompt") {
+            std::vector<std::string> words;
+            if (msg.contains("words") && msg.at("words").isArray()) {
+                for (const auto& item : msg.at("words").asArray()) {
+                    if (item.isString()) words.push_back(item.asString());
+                }
+            } else if (msg.contains("text") && msg.at("text").isString()) {
+                words = splitWhitespace(msg.at("text").asString());
+            } else if (msg.contains("prompt") && msg.at("prompt").isString()) {
+                words = splitWhitespace(msg.at("prompt").asString());
+            }
+
+            if (owner_.handlers_.onPrompt) {
+                owner_.handlers_.onPrompt(words);
+            }
             return true;
         }
 
-        enqueueText(R"({"type":"ack","echo":")" + asr::json_escape(cmd) + R"("})");
+        if (type == "question") {
+            std::string question;
+            if (msg.contains("text") && msg.at("text").isString()) {
+                question = msg.at("text").asString();
+            } else if (msg.contains("question") && msg.at("question").isString()) {
+                question = msg.at("question").asString();
+            } else if (msg.contains("prompt") && msg.at("prompt").isString()) {
+                question = msg.at("prompt").asString();
+            }
+
+            if (owner_.handlers_.onQuestion) {
+                owner_.handlers_.onQuestion(question);
+            }
+            return true;
+        }
+
+        enqueueText(R"({"type":"error","message":"Unknown message type: )" +
+                    json::escape(type) + R"("})");
         return true;
     }
-
-    // --- 3. State Management ---
-
-    void startStateSession() {
-        if (state_sub_id_ != 0) {
-            return;
-        }
-
-        std::weak_ptr<ClientSession> weak_self = shared_from_this();
-        state_sub_id_ = GlobalState::instance().subscribe(
-            [weak_self](GlobalState::Field, const GlobalState::Data& snap) {
-                if (auto self = weak_self.lock()) {
-                    self->onStateChanged(snap);
-                }
-            });
-
-        // Baseline snapshot captured on the strand after subscribing
-        last_state_snapshot_ = GlobalState::instance().snapshot();
-        std::cout << "[State] Session started" << std::endl;
-    }
-
-    void stopStateSession() {
-        if (state_sub_id_ != 0) {
-            GlobalState::instance().unsubscribe(state_sub_id_);
-            state_sub_id_ = 0;
-            std::cout << "[State] Session stopped" << std::endl;
-        }
-    }
-
-    void onStateChanged(GlobalState::Data new_snap) {
-        auto self = shared_from_this();
-        net::post(ws_.get_executor(), [self, snap = std::move(new_snap)]() mutable {
-            if (self->state_sub_id_ == 0 || self->closing_) {
-                return;
-            }
-            std::string diff_json = build_state_diff_json(self->last_state_snapshot_, snap);
-            self->last_state_snapshot_ = std::move(snap);
-            if (!diff_json.empty()) {
-                self->enqueueText(std::move(diff_json));
-            }
-        });
-    }
-
-    // --- Outbound Write Queue (strand-serialized) ---
 
     void enqueueText(std::string payload) {
         if (closing_) {
@@ -378,7 +279,7 @@ private:
         if (ec) {
             cleanup();
             if (ec != net::error::operation_aborted) {
-                std::cerr << "[WS Write Error] " << ec.message() << std::endl;
+                std::cerr << "[Session] Write error: " << ec.message() << std::endl;
             }
             return;
         }
@@ -408,20 +309,21 @@ private:
             websocket::close_code::normal,
             [self](beast::error_code ec) {
                 if (ec && ec != net::error::operation_aborted) {
-                    std::cerr << "[WS Close Error] " << ec.message() << std::endl;
+                    std::cerr << "[Session] Close error: " << ec.message() << std::endl;
                 } else {
-                    std::cout << "[WS] Connection closed by command" << std::endl;
+                    std::cout << "[Session] Connection closed." << std::endl;
                 }
             });
     }
 
     void cleanup() {
-        stopStateSession();
-        if (asr_session_.isActive()) {
-            asr_session_.stop();
+        if (diff_sub_id_ != 0) {
+            GlobalState::instance().unsubscribeDiff(diff_sub_id_);
+            diff_sub_id_ = 0;
         }
     }
 
+    Session& owner_;
     websocket::stream<tcp::socket> ws_;
     beast::flat_buffer handshake_buf_;
     http::request_parser<http::string_body> handshake_parser_;
@@ -431,63 +333,72 @@ private:
     bool closing_ = false;
     bool close_requested_ = false;
     bool close_sent_ = false;
+    bool disconnect_notified_ = false;
 
-    asr::AsrSession asr_session_;
-    dialogue::DialogueManager& dialogue_manager_;
-
-    GlobalState::ListenerId state_sub_id_ = 0;
-    GlobalState::Data last_state_snapshot_;
+    GlobalState::ListenerId diff_sub_id_ = 0;
 };
 
-} // namespace
-
 // ============================================================
-// SessionService Implementation
+// Session Implementation
 // ============================================================
 
-SessionService::SessionService(std::string host,
-                               unsigned short port,
-                               const SherpaOnnxOnlineRecognizer* recognizer,
-                               dialogue::DialogueManager& dialogue_manager)
-    : host_(std::move(host)),
-      port_(port),
-      recognizer_(recognizer),
-      dialogue_manager_(dialogue_manager),
-      acceptor_(ioc_) {}
+Session::Session(std::string host, unsigned short port)
+    : host_(std::move(host)), port_(port), acceptor_(ioc_) {}
 
-SessionService::~SessionService() {
+Session::~Session() {
     stop();
 }
 
-void SessionService::openAcceptor() {
+void Session::setHandlers(Handlers handlers) {
+    handlers_ = std::move(handlers);
+}
+
+void Session::reset() {
+    GlobalState::instance().reset();
+    if (handlers_.onReset) {
+        handlers_.onReset();
+    }
+}
+
+void Session::openAcceptor() {
     const auto address = net::ip::make_address(host_);
     tcp::endpoint endpoint{address, port_};
 
     acceptor_.open(endpoint.protocol());
     acceptor_.set_option(net::socket_base::reuse_address(true));
     acceptor_.bind(endpoint);
-    acceptor_.listen(net::socket_base::max_listen_connections);
+    acceptor_.listen(1);
 }
 
-void SessionService::doAccept() {
+void Session::doAccept() {
     acceptor_.async_accept(
         net::make_strand(ioc_),
         [this](beast::error_code ec, tcp::socket socket) {
             if (!ec) {
-                auto client = std::make_shared<ClientSession>(
-                    std::move(socket), recognizer_, decode_mtx_, dialogue_manager_);
+                auto client = std::make_shared<ClientConnection>(*this, std::move(socket));
+                active_client_ = client;
                 client->start();
+                // Single-client mode: wait until this client disconnects before accepting again
             } else if (ec != net::error::operation_aborted) {
-                std::cerr << "[WS Accept Error] " << ec.message() << std::endl;
-            }
-
-            if (running_.load() && acceptor_.is_open()) {
-                doAccept();
+                std::cerr << "[Session] Accept error: " << ec.message() << std::endl;
+                if (running_.load() && acceptor_.is_open()) {
+                    doAccept();
+                }
             }
         });
 }
 
-void SessionService::run() {
+void Session::onClientClosed() {
+    net::post(ioc_, [this]() {
+        active_client_.reset();
+        if (running_.load() && acceptor_.is_open()) {
+            std::cout << "[Session] Ready for next client connection." << std::endl;
+            doAccept();
+        }
+    });
+}
+
+void Session::run() {
     if (running_.exchange(true)) {
         return;
     }
@@ -496,31 +407,13 @@ void SessionService::run() {
     openAcceptor();
     doAccept();
 
-    std::cout << "[SessionService] Listening on ws://" << host_ << ":" << port_ << std::endl;
+    std::cout << "[Session] Listening on ws://" << host_ << ":" << port_ << std::endl;
     ioc_.run();
     running_.store(false);
 }
 
-void SessionService::startAsync() {
-    if (running_.exchange(true)) {
-        return;
-    }
-
-    ioc_.restart();
-    openAcceptor();
-    doAccept();
-
-    std::cout << "[SessionService] Listening in background on ws://"
-              << host_ << ":" << port_ << std::endl;
-
-    worker_ = std::thread([this]() {
-        ioc_.run();
-        running_.store(false);
-    });
-}
-
-void SessionService::stop() {
-    if (!running_.exchange(false) && !worker_.joinable()) {
+void Session::stop() {
+    if (!running_.exchange(false)) {
         return;
     }
 
@@ -531,10 +424,6 @@ void SessionService::stop() {
         }
     });
     ioc_.stop();
-
-    if (worker_.joinable()) {
-        worker_.join();
-    }
 }
 
 } // namespace session

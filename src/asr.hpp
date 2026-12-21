@@ -34,43 +34,45 @@ struct TranscriptResult {
     std::string text;
 };
 
-// Text & JSON utilities
 std::string normalize_text(std::string s);
 std::string to_upper(std::string s);
-std::string json_escape(const std::string& input);
-std::string format_transcript_json(const std::string& text, bool is_final);
 
-// Sherpa-ONNX lifecycle helpers
 RecognizerPtr create_recognizer(const std::string& model_dir);
 StreamPtr make_stream(const SherpaOnnxOnlineRecognizer* recognizer,
                       const std::string& hotwords);
 std::string get_stream_text(const SherpaOnnxOnlineRecognizer* recognizer,
                             const SherpaOnnxOnlineStream* stream);
 
-// Per-connection ASR session state (used by SessionService)
-class AsrSession {
+class AsrService {
 public:
-    AsrSession(const SherpaOnnxOnlineRecognizer* recognizer, std::mutex& decode_mtx);
+    explicit AsrService(std::string model_dir);
 
-    void start();
-    TranscriptResult stop();
+    // Loads the recognizer (if not already loaded) and starts a live audio stream
+    bool start(const std::string& hotwords = "");
+
+    // Flushes pending audio, stops the stream, and optionally unloads the model
+    TranscriptResult stop(bool unload_model = false);
+
+    // Flushes final transcript and recreates the stream preserving hotwords
     TranscriptResult reset();
+
     void setHotwords(const std::string& raw_hotwords);
 
-    // Feed 16kHz float32 PCM audio bytes; returns a transcript update if available
+    // Feeds 16kHz float32 PCM audio bytes
     TranscriptResult processAudio(const void* data, std::size_t byte_len);
 
     bool isActive() const { return active_; }
-    const std::string& activeHotwords() const { return active_hotwords_; }
+    bool isModelLoaded() const { return recognizer_ != nullptr; }
 
 private:
     TranscriptResult flushStream(bool recreate_stream);
 
-    const SherpaOnnxOnlineRecognizer* recognizer_;
-    std::mutex& decode_mtx_;
+    std::string model_dir_;
+    std::mutex mtx_;
+    RecognizerPtr recognizer_;
+    StreamPtr stream_;
     bool active_ = false;
     std::string active_hotwords_;
-    StreamPtr stream_;
     std::string last_sent_text_;
     std::vector<float> pcm_chunk_;
 };

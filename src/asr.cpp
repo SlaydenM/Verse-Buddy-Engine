@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstring>
 #include <iostream>
+#include <utility>
 
 namespace asr {
 
@@ -22,30 +23,7 @@ std::string to_upper(std::string s) {
     return s;
 }
 
-std::string json_escape(const std::string& input) {
-    std::string out;
-    out.reserve(input.size());
-    for (char c : input) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:   out += c;      break;
-        }
-    }
-    return out;
-}
-
-std::string format_transcript_json(const std::string& text, bool is_final) {
-    return std::string(R"({"type":"transcript","is_final":)") +
-           (is_final ? "true" : "false") +
-           R"(,"text":")" + json_escape(text) + R"("})";
-}
-
 RecognizerPtr create_recognizer(const std::string& model_dir) {
-    // 1. FP32 weights (higher accuracy than .int8.onnx)
     std::string encoder   = model_dir + "/encoder-epoch-99-avg-1-chunk-16-left-128.onnx";
     std::string decoder   = model_dir + "/decoder-epoch-99-avg-1-chunk-16-left-128.onnx";
     std::string joiner    = model_dir + "/joiner-epoch-99-avg-1-chunk-16-left-128.onnx";
@@ -63,7 +41,6 @@ RecognizerPtr create_recognizer(const std::string& model_dir) {
     config.model_config.transducer.joiner  = joiner.c_str();
     config.model_config.tokens             = tokens.c_str();
 
-    // Required for sherpa-onnx to tokenize plain English hotwords into BPE pieces
     config.model_config.modeling_unit = "bpe";
     config.model_config.bpe_vocab     = bpe_vocab.c_str();
 
@@ -71,15 +48,11 @@ RecognizerPtr create_recognizer(const std::string& model_dir) {
     config.model_config.provider    = USE_CUDA ? "cuda" : "cpu";
     config.model_config.debug       = 0;
 
-    // 2. Modified beam search + hotwords baseline score
     config.decoding_method  = "modified_beam_search";
     config.max_active_paths = 4;
     config.hotwords_score   = 1.5f;
+    config.blank_penalty    = 0.5f;
 
-    // 3. Lower emission delay & reduce dropped words
-    config.blank_penalty = 0.5f;
-
-    // 4. Preserve acoustic left-context across brief hesitation pauses
     config.enable_endpoint            = 1;
     config.rule1_min_trailing_silence = 3.0f;
     config.rule2_min_trailing_silence = 2.5f;
@@ -107,50 +80,78 @@ std::string get_stream_text(const SherpaOnnxOnlineRecognizer* recognizer,
     return text;
 }
 
-// --- AsrSession ---
+// --- AsrService ---
 
-AsrSession::AsrSession(const SherpaOnnxOnlineRecognizer* recognizer, std::mutex& decode_mtx)
-    : recognizer_(recognizer), decode_mtx_(decode_mtx) {}
+AsrService::AsrService(std::string model_dir)
+    : model_dir_(std::move(model_dir)) {}
 
-void AsrSession::start() {
-    {
-        std::lock_guard<std::mutex> lock(decode_mtx_);
-        stream_ = make_stream(recognizer_, active_hotwords_);
+bool AsrService::start(const std::string& hotwords) {
+    std::lock_guard<std::mutex> lock(mtx_);
+
+    if (!hotwords.empty()) {
+        active_hotwords_ = to_upper(hotwords);
     }
+
+    if (!recognizer_) {
+        std::cout << "[ASR] Loading sherpa-onnx model (" << (USE_CUDA ? "cuda" : "cpu")
+                  << ") from " << model_dir_ << "..." << std::endl;
+        recognizer_ = create_recognizer(model_dir_);
+        if (!recognizer_) {
+            std::cerr << "[ASR] Failed to load OnlineRecognizer from " << model_dir_ << std::endl;
+            active_ = false;
+            return false;
+        }
+        std::cout << "[ASR] Model loaded successfully." << std::endl;
+    }
+
+    stream_ = make_stream(recognizer_.get(), active_hotwords_);
     last_sent_text_.clear();
     active_ = true;
-    std::cout << "[ASR] Session started" << std::endl;
+    std::cout << "[ASR] Session started." << std::endl;
+    return true;
 }
 
-TranscriptResult AsrSession::stop() {
+TranscriptResult AsrService::stop(bool unload_model) {
+    std::lock_guard<std::mutex> lock(mtx_);
     if (!active_) {
+        if (unload_model) {
+            recognizer_.reset();
+        }
         return {};
     }
+
     TranscriptResult res = flushStream(false);
     active_ = false;
-    std::cout << "[ASR] Session stopped" << std::endl;
+    if (unload_model) {
+        recognizer_.reset();
+        std::cout << "[ASR] Model unloaded." << std::endl;
+    }
+    std::cout << "[ASR] Session stopped." << std::endl;
     return res;
 }
 
-TranscriptResult AsrSession::reset() {
-    if (!active_) {
+TranscriptResult AsrService::reset() {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!active_ || !recognizer_) {
         return {};
     }
     return flushStream(true);
 }
 
-void AsrSession::setHotwords(const std::string& raw_hotwords) {
+void AsrService::setHotwords(const std::string& raw_hotwords) {
+    std::lock_guard<std::mutex> lock(mtx_);
     active_hotwords_ = to_upper(raw_hotwords);
-    if (active_) {
-        std::lock_guard<std::mutex> lock(decode_mtx_);
-        stream_ = make_stream(recognizer_, active_hotwords_);
+    if (active_ && recognizer_) {
+        stream_ = make_stream(recognizer_.get(), active_hotwords_);
     }
     last_sent_text_.clear();
-    std::cout << "[ASR] Hotwords applied: " << active_hotwords_ << std::endl;
+    std::cout << "[ASR] Hotwords updated: " << active_hotwords_ << std::endl;
 }
 
-TranscriptResult AsrSession::processAudio(const void* data, std::size_t byte_len) {
-    if (!active_ || !stream_ || byte_len == 0 || byte_len % sizeof(float) != 0) {
+TranscriptResult AsrService::processAudio(const void* data, std::size_t byte_len) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!active_ || !recognizer_ || !stream_ ||
+        byte_len == 0 || byte_len % sizeof(float) != 0) {
         return {};
     }
 
@@ -161,21 +162,14 @@ TranscriptResult AsrSession::processAudio(const void* data, std::size_t byte_len
     SherpaOnnxOnlineStreamAcceptWaveform(
         stream_.get(), 16000, pcm_chunk_.data(), static_cast<int32_t>(num_samples));
 
-    std::string text;
-    bool is_endpoint = false;
-    {
-        std::lock_guard<std::mutex> lock(decode_mtx_);
-        while (SherpaOnnxIsOnlineStreamReady(recognizer_, stream_.get())) {
-            SherpaOnnxDecodeOnlineStream(recognizer_, stream_.get());
-        }
-        text = get_stream_text(recognizer_, stream_.get());
-        is_endpoint = SherpaOnnxOnlineStreamIsEndpoint(recognizer_, stream_.get()) != 0;
-        if (is_endpoint) {
-            SherpaOnnxOnlineStreamReset(recognizer_, stream_.get());
-        }
+    while (SherpaOnnxIsOnlineStreamReady(recognizer_.get(), stream_.get())) {
+        SherpaOnnxDecodeOnlineStream(recognizer_.get(), stream_.get());
     }
 
+    std::string text = get_stream_text(recognizer_.get(), stream_.get());
+    bool is_endpoint = SherpaOnnxOnlineStreamIsEndpoint(recognizer_.get(), stream_.get()) != 0;
     if (is_endpoint) {
+        SherpaOnnxOnlineStreamReset(recognizer_.get(), stream_.get());
         last_sent_text_.clear();
         if (!text.empty()) {
             std::cout << "[ASR Final]   " << text << std::endl;
@@ -190,24 +184,21 @@ TranscriptResult AsrSession::processAudio(const void* data, std::size_t byte_len
     return {};
 }
 
-TranscriptResult AsrSession::flushStream(bool recreate_stream) {
-    if (!stream_) {
+TranscriptResult AsrService::flushStream(bool recreate_stream) {
+    if (!stream_ || !recognizer_) {
         return {};
     }
 
     SherpaOnnxOnlineStreamInputFinished(stream_.get());
-    std::string final_text;
-    {
-        std::lock_guard<std::mutex> lock(decode_mtx_);
-        while (SherpaOnnxIsOnlineStreamReady(recognizer_, stream_.get())) {
-            SherpaOnnxDecodeOnlineStream(recognizer_, stream_.get());
-        }
-        final_text = get_stream_text(recognizer_, stream_.get());
-        if (recreate_stream) {
-            stream_ = make_stream(recognizer_, active_hotwords_);
-        } else {
-            stream_.reset();
-        }
+    while (SherpaOnnxIsOnlineStreamReady(recognizer_.get(), stream_.get())) {
+        SherpaOnnxDecodeOnlineStream(recognizer_.get(), stream_.get());
+    }
+
+    std::string final_text = get_stream_text(recognizer_.get(), stream_.get());
+    if (recreate_stream) {
+        stream_ = make_stream(recognizer_.get(), active_hotwords_);
+    } else {
+        stream_.reset();
     }
 
     last_sent_text_.clear();

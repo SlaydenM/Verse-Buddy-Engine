@@ -1,53 +1,64 @@
 #pragma once
 
-#include "dialogue.hpp"
-
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
-#include <sherpa-onnx/c-api/c-api.h>
 
 #include <atomic>
-#include <cstdint>
-#include <mutex>
+#include <cstddef>
+#include <functional>
+#include <memory>
 #include <string>
-#include <thread>
+#include <vector>
 
 namespace session {
 
-class SessionService {
+class Session {
 public:
-    SessionService(std::string host,
-                   unsigned short port,
-                   const SherpaOnnxOnlineRecognizer* recognizer,
-                   dialogue::DialogueManager& dialogue_manager);
-    ~SessionService();
+    struct Handlers {
+        std::function<void()> onConnect;
+        std::function<void()> onDisconnect;
+        std::function<bool()> onStartSession;
+        std::function<void()> onStopSession;
+        std::function<void()> onReset;
+        std::function<void(const std::vector<std::string>& words)> onPrompt;
+        std::function<void(const std::string& question)> onQuestion;
+        std::function<void(const void* data, std::size_t bytes)> onAudio;
+    };
 
-    SessionService(const SessionService&) = delete;
-    SessionService& operator=(const SessionService&) = delete;
+    Session(std::string host, unsigned short port);
+    ~Session();
 
-    // Blocking call: starts listening and runs the IO loop until stop() is called
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+
+    // Register callbacks from main before calling run()
+    void setHandlers(Handlers handlers);
+
+    // Resets GlobalState and invokes onReset handler
+    void reset();
+
+    // Blocking IO loop handling a single active client at a time
     void run();
 
-    // Non-blocking call: starts listening on an internal background thread
-    void startAsync();
-
-    // Stops accepting new connections and halts the service
+    // Stops accepting connections and shuts down the IO loop
     void stop();
 
 private:
+    class ClientConnection;
+    friend class ClientConnection;
+
     void openAcceptor();
     void doAccept();
+    void onClientClosed();
 
     std::string host_;
     unsigned short port_;
-    const SherpaOnnxOnlineRecognizer* recognizer_;
-    dialogue::DialogueManager& dialogue_manager_;
-    std::mutex decode_mtx_;
+    Handlers handlers_;
 
     boost::asio::io_context ioc_{1};
     boost::asio::ip::tcp::acceptor acceptor_;
+    std::weak_ptr<ClientConnection> active_client_;
     std::atomic<bool> running_{false};
-    std::thread worker_;
 };
 
 } // namespace session

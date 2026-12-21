@@ -1,10 +1,10 @@
-Start testing: Dec 21 14:49 UTC
+Start testing: Dec 21 15:02 UTC
 ----------------------------------------------------------
 1/1 Testing: matching_tests
 1/1 Test: matching_tests
 Command: "/app/build/test_matching"
 Directory: /app/build
-"matching_tests" start time: Dec 21 14:49 UTC
+"matching_tests" start time: Dec 21 15:02 UTC
 Output:
 ----------------------------------------------------------
 === Original Demo Cases ===
@@ -40,17 +40,17 @@ Pattern: 'the quick brown blah blah blah blah blah blah' | Score: 0 | Segments: 
     T: the quick brown - - - - - -
 
 === Running Automated Test Suite ===
-[PASS] scale_50k_words_forward_split (1 ms, score=4, segments=2)
+[PASS] scale_50k_words_forward_split (2 ms, score=4, segments=2)
 [PASS] scale_20k_words_backward_split (0 ms, score=4, segments=2)
-[PASS] scale_5k_x_100_words_exact (1 ms, score=200, segments=1)
+[PASS] scale_5k_x_100_words_exact (5 ms, score=200, segments=1)
 
 Summary: 64 passed, 0 failed
 <end of output>
 Test time =   0.01 sec
 ----------------------------------------------------------
 Test Passed.
-"matching_tests" end time: Dec 21 14:49 UTC
+"matching_tests" end time: Dec 21 15:02 UTC
 "matching_tests" time elapsed: 00:00:00
 ----------------------------------------------------------
 
-End testing: Dec 21 14:49 UTC
+End testing: Dec 21 15:02 UTC

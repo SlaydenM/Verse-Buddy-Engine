@@ -1,9 +1,9 @@
 #include "dialogue.hpp"
-#include "asr.hpp"
 
 #include <chrono>
 #include <ctime>
 #include <iomanip>
+#include <iostream>
 #include <sstream>
 #include <utility>
 
@@ -41,12 +41,15 @@ std::string DialogueManager::currentTimestampIso8601() {
     return oss.str();
 }
 
-std::string DialogueManager::buildResponseJson() const {
-    std::string current_response = getResponse();
-    std::string ts = currentTimestampIso8601();
+GlobalState::DialogueResponse DialogueManager::handleQuestion(const std::string& prompt) {
+    GlobalState::DialogueResponse entry;
+    entry.prompt = prompt;
+    entry.response = getResponse();
+    entry.timestamp = currentTimestampIso8601();
 
-    return std::string(R"({"type":"dialogue","timestamp":")") + ts +
-           R"(","response":")" + asr::json_escape(current_response) + R"("})";
+    GlobalState::instance().appendDialogueResponse(entry);
+    std::cout << "[Dialogue] Recorded response for prompt: " << prompt << std::endl;
+    return entry;
 }
 
 } // namespace dialogue

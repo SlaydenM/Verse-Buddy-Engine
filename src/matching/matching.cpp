@@ -19,7 +19,7 @@ constexpr int OP_JUMP = 4;  // Flat-cost jump in T: (i-1, prev_col) -> (i, j)
  * Time Complexity:  O(len(pattern) * len(target))
  * Space Complexity: O(len(pattern) * len(target))
  */
-AlignmentResult spliced_semi_global_align(
+AlignmentResult find_matches(
     const std::vector<std::string>& target,
     const std::vector<std::string>& pattern,
     int match_score,
@@ -155,10 +155,12 @@ AlignmentResult spliced_semi_global_align(
             segments.push_back(Segment{
                 p_start,
                 seg_p_end,
+                std::vector<std::string>(p_buf.rbegin(), p_buf.rend()),
+
                 t_start,
                 seg_t_end,
-                std::vector<std::string>(p_buf.rbegin(), p_buf.rend()),
-                std::vector<std::string>(t_buf.rbegin(), t_buf.rend())
+                std::vector<std::string>(t_buf.rbegin(), t_buf.rend()),
+
             });
             p_buf.clear();
             t_buf.clear();
@@ -230,8 +232,8 @@ void print_result(
         const Segment& seg = res.segments[idx];
         std::cout << "  Segment " << (idx + 1) << ": P[" << seg.p_start << ":" << seg.p_end
                   << "] -> T[" << seg.t_start << ":" << seg.t_end << "]\n";
-        std::cout << "    P: " << join_words(seg.p_aligned) << "\n";
-        std::cout << "    T: " << join_words(seg.t_aligned) << "\n";
+        std::cout << "    P: " << join_words(seg.p_words) << "\n";
+        std::cout << "    T: " << join_words(seg.t_words) << "\n";
     }
     std::cout << "\n";
 }

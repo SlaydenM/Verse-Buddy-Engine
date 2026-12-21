@@ -1,5 +1,7 @@
 #pragma once
 
+#include "global_state.hpp"
+
 #include <mutex>
 #include <string>
 
@@ -13,8 +15,8 @@ public:
     void setResponse(std::string response);
     std::string getResponse() const;
 
-    // Generates a JSON payload containing the preconfigured response and a fresh UTC timestamp
-    std::string buildResponseJson() const;
+    // Appends a DialogueResponse (with prompt + fresh UTC timestamp) directly to GlobalState
+    GlobalState::DialogueResponse handleQuestion(const std::string& prompt);
 
     static std::string currentTimestampIso8601();
 

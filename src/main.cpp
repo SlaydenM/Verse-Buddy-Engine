@@ -1,31 +1,90 @@
-#include "GlobalState.hpp"
+#include "global_state.hpp"
 #include "asr.hpp"
 #include "dialogue.hpp"
+#include "matching.hpp"
 #include "session.hpp"
 
+#include <atomic>
 #include <iostream>
 #include <string>
+#include <vector>
 
 int main() {
     try {
         const std::string model_dir = "/models/sherpa-onnx-streaming-zipformer-en-2023-06-26";
-        std::cout << "Loading FP32 sherpa-onnx model (" << (asr::USE_CUDA ? "cuda" : "cpu")
-                  << ") from " << model_dir << "..." << std::endl;
 
-        asr::RecognizerPtr recognizer = asr::create_recognizer(model_dir);
-        if (!recognizer) {
-            std::cerr << "Fatal: Failed to initialize OnlineRecognizer. "
-                      << "Check FP32 .onnx files, bpe.vocab, and provider." << std::endl;
-            return 1;
-        }
-        std::cout << "Model loaded successfully." << std::endl;
-
+        asr::AsrService asr_service(model_dir);
         dialogue::DialogueManager dialogue_manager(
             "Hello! Your session is active and ready.");
+        matching::MatchingService matching_service;
+        session::Session ws_session("0.0.0.0", 8080);
 
-        session::SessionService service("0.0.0.0", 8080, recognizer.get(), dialogue_manager);
-        service.run();
-    } catch (std::exception const& e) {
+        std::atomic<bool> session_active{false};
+
+        session::Session::Handlers handlers;
+
+        handlers.onConnect = [&]() {
+            std::cout << "[Main] Client initialized GlobalState ("
+                      << GlobalState::instance().getPassage().words.size()
+                      << " target words loaded)." << std::endl;
+        };
+
+        handlers.onDisconnect = [&]() {
+            session_active.store(false);
+            if (asr_service.isActive()) {
+                asr_service.stop();
+            }
+            std::cout << "[Main] Client disconnected; session cleaned up." << std::endl;
+        };
+
+        handlers.onStartSession = [&]() -> bool {
+            // Load ASR model on start_session and prepare to intercept audio chunks
+            bool ready = asr_service.start();
+            session_active.store(true);
+            std::cout << "[Main] Session started (ASR ready: "
+                      << (ready ? "yes" : "no") << ")." << std::endl;
+            return ready;
+        };
+
+        handlers.onStopSession = [&]() {
+            session_active.store(false);
+            auto final_res = asr_service.stop();
+            if (final_res.has_transcript) {
+                auto words = matching::MatchingService::split_words(final_res.text);
+                matching_service.find_matches(words);
+            }
+            std::cout << "[Main] Session stopped." << std::endl;
+        };
+
+        handlers.onReset = [&]() {
+            if (asr_service.isActive()) {
+                asr_service.reset();
+            }
+            std::cout << "[Main] Session and GlobalState reset." << std::endl;
+        };
+
+        handlers.onAudio = [&](const void* data, std::size_t bytes) {
+            if (!session_active.load() || !asr_service.isActive()) {
+                return;
+            }
+            auto res = asr_service.processAudio(data, bytes);
+            if (res.has_transcript) {
+                auto words = matching::MatchingService::split_words(res.text);
+                matching_service.find_matches(words);
+            }
+        };
+
+        handlers.onPrompt = [&](const std::vector<std::string>& words) {
+            matching_service.find_matches(words);
+        };
+
+        handlers.onQuestion = [&](const std::string& question) {
+            dialogue_manager.handleQuestion(question);
+        };
+
+        ws_session.setHandlers(std::move(handlers));
+        ws_session.run();
+    } catch (const std::exception& e) {
         std::cerr << "Fatal: " << e.what() << std::endl;
         return 1;
     }

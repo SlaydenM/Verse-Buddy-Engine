@@ -38,10 +38,12 @@ struct TestStats {
  * Validates structural and scoring invariants that must hold for every alignment:
  *   1. Empty inputs return score 0 and 0 segments.
  *   2. Non-empty inputs partition pattern[0..M) contiguously across segments.
- *   3. All coordinates stay in bounds and p_aligned.size() == t_aligned.size().
+ *   3. All coordinates stay in bounds and p_words.size() == t_words.size().
  *   4. Forward-only alignments have strictly increasing target spans across jumps.
  *   5. When neither input contains the literal gap token "-", recomputing the score
- *      and stripping gaps from p_aligned/t_aligned reproduces res.score and the
+ 
+ 
+ *      and stripping gaps from p_words/t_words reproduces res.score and the
  *      original word slices.
  */
 std::string check_invariants(
@@ -82,7 +84,7 @@ std::string check_invariants(
         if (seg.t_start < 0 || seg.t_start > seg.t_end || seg.t_end > N) {
             return "invalid t bounds in segment " + std::to_string(idx);
         }
-        if (seg.p_aligned.size() != seg.t_aligned.size() || seg.p_aligned.empty()) {
+        if (seg.p_words.size() != seg.t_words.size() || seg.p_words.empty()) {
             return "aligned vector length mismatch in segment " + std::to_string(idx);
         }
 
@@ -100,9 +102,9 @@ std::string check_invariants(
         if (!has_literal_dash) {
             std::vector<std::string> p_raw;
             std::vector<std::string> t_raw;
-            for (std::size_t k = 0; k < seg.p_aligned.size(); ++k) {
-                const std::string& pw = seg.p_aligned[k];
-                const std::string& tw = seg.t_aligned[k];
+            for (std::size_t k = 0; k < seg.p_words.size(); ++k) {
+                const std::string& pw = seg.p_words[k];
+                const std::string& tw = seg.t_words[k];
                 if (pw == "-" && tw == "-") {
                     return "both aligned vectors contain '-' at the same column";
                 }
@@ -123,10 +125,10 @@ std::string check_invariants(
             std::vector<std::string> t_expected(target.begin() + seg.t_start,
                                                 target.begin() + seg.t_end);
             if (p_raw != p_expected) {
-                return "p_aligned does not reconstruct pattern slice in segment " + std::to_string(idx);
+                return "p_words does not reconstruct pattern slice in segment " + std::to_string(idx);
             }
             if (t_raw != t_expected) {
-                return "t_aligned does not reconstruct target slice in segment " + std::to_string(idx);
+                return "t_words does not reconstruct target slice in segment " + std::to_string(idx);
             }
         }
     }
@@ -148,7 +150,7 @@ void run_test(
     int expected_score,
     const std::vector<SegmentExpectation>& expected_segments
 ) {
-    AlignmentResult res = spliced_semi_global_align(
+    AlignmentResult res = find_matches(
         target,
         pattern,
         params.match_score,
@@ -206,7 +208,7 @@ void run_invariant_and_perf_test(
     int expected_score
 ) {
     auto start = std::chrono::steady_clock::now();
-    AlignmentResult res = spliced_semi_global_align(
+    AlignmentResult res = find_matches(
         target,
         pattern,
         params.match_score,
@@ -258,24 +260,24 @@ int main(int argc, char* argv[]) {
     // Original 5 demonstration cases (adapted to word vectors)
     std::cout << "=== Original Demo Cases ===\n";
     // Single fuzzy match (1 skipped word: 'brown' omitted)
-    AlignmentResult res1 = spliced_semi_global_align(text, {"quick", "fox", "jumps"});
+    AlignmentResult res1 = find_matches(text, {"quick", "fox", "jumps"});
     print_result(text, {"quick", "fox", "jumps"}, res1);
 
     // Split match across a large gap ('quick brown' at start, 'quiet forest' at end)
-    AlignmentResult res2 = spliced_semi_global_align(text, {"quick", "brown", "quiet", "forest"});
+    AlignmentResult res2 = find_matches(text, {"quick", "brown", "quiet", "forest"});
     print_result(text, {"quick", "brown", "quiet", "forest"}, res2);
 
     // Out-of-order split ('quiet forest' then 'quick brown') with backward jumps enabled
-    AlignmentResult res3 = spliced_semi_global_align(
+    AlignmentResult res3 = find_matches(
         text, {"quiet", "forest", "quick", "brown"}, 2, 1, 1, 4, true
     );
     print_result(text, {"quiet", "forest", "quick", "brown"}, res3);
 
     // Repeated pattern match ('the' repeated multiple times)
-    AlignmentResult res4 = spliced_semi_global_align(text, {"the", "the", "the"});
+    AlignmentResult res4 = find_matches(text, {"the", "the", "the"});
     print_result(text, {"the", "the", "the"}, res4);
 
-    AlignmentResult res5 = spliced_semi_global_align(
+    AlignmentResult res5 = find_matches(
         text, {"the", "quick", "brown", "blah", "blah", "blah", "blah", "blah", "blah"}
     );
     print_result(text, {"the", "quick", "brown", "blah", "blah", "blah", "blah", "blah", "blah"}, res5);

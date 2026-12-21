@@ -7,10 +7,15 @@
 struct Segment {
     int p_start;                         // 0-based start index in P (inclusive)
     int p_end;                           // 0-based end index in P (exclusive)
+    std::vector<std::string> p_words;  
+    std::vector<std::char> p_matches;
+    std::vector<std::boolean> p_order;
+
     int t_start;                         // 0-based start index in T (inclusive)
     int t_end;                           // 0-based end index in T (exclusive)
-    std::vector<std::string> p_aligned;  // Aligned words of P (with "-" for gaps)
-    std::vector<std::string> t_aligned;  // Aligned words of T (with "-" for gaps)
+    std::vector<std::string> t_words;
+    std::vector<std::char> t_matches;
+    std::vector<std::boolean> t_order;
 };
 
 /* Full output of the spliced semi-global alignment. */
@@ -26,7 +31,7 @@ struct AlignmentResult {
  * Time Complexity:  O(len(pattern) * len(target))
  * Space Complexity: O(len(pattern) * len(target))
  */
-AlignmentResult spliced_semi_global_align(
+AlignmentResult find_matches(
     const std::vector<std::string>& target,
     const std::vector<std::string>& pattern,
     int match_score = 2,

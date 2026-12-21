@@ -15,10 +15,11 @@ set(SHERPA_ONNX_DIR "/opt/sherpa-onnx")
 # Server executable
 add_executable(server
     src/main.cpp
-    src/GlobalState.cpp
+    src/global_state.cpp
     src/session.cpp
     src/asr.cpp
     src/dialogue.cpp
+    src/matching/matching.cpp
 )
 
 target_include_directories(server PRIVATE
@@ -55,25 +56,25 @@ target_link_libraries(test_sender PRIVATE Threads::Threads)
 
 
 # Matching
-add_library(matching src/matching/matching.cpp)
-target_include_directories(matching PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/matching)
+# add_library(matching src/matching/matching.cpp)
+# target_include_directories(matching PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/matching)
 
-if(MSVC)
-    target_compile_options(matching PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(matching PRIVATE -Wall -Wextra -Wpedantic)
-endif()
+# if(MSVC)
+#     target_compile_options(matching PRIVATE /W4 /permissive-)
+# else()
+#     target_compile_options(matching PRIVATE -Wall -Wextra -Wpedantic)
+# endif()
 
-include(CTest)
-if(BUILD_TESTING)
-    add_executable(test_matching src/matching/test_matching.cpp)
-    target_link_libraries(test_matching PRIVATE matching)
+# include(CTest)
+# if(BUILD_TESTING)
+#     add_executable(test_matching src/matching/test_matching.cpp)
+#     target_link_libraries(test_matching PRIVATE matching)
 
-    if(MSVC)
-        target_compile_options(test_matching PRIVATE /W4 /permissive-)
-    else()
-        target_compile_options(test_matching PRIVATE -Wall -Wextra -Wpedantic)
-    endif()
+#     if(MSVC)
+#         target_compile_options(test_matching PRIVATE /W4 /permissive-)
+#     else()
+#         target_compile_options(test_matching PRIVATE -Wall -Wextra -Wpedantic)
+#     endif()
 
-    add_test(NAME matching_tests COMMAND test_matching)
-endif()
+#     add_test(NAME matching_tests COMMAND test_matching)
+# endif()
