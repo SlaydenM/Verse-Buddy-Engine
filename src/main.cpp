@@ -1,7 +1,7 @@
 #include "global_state.hpp"
 #include "asr.hpp"
 #include "dialogue.hpp"
-#include "matching.hpp"
+#include "matching/matching.hpp"
 #include "session.hpp"
 
 #include <atomic>

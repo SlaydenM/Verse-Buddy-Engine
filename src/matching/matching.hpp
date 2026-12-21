@@ -1,52 +1,30 @@
 #pragma once
 
+#include "../global_state.hpp"
+
 #include <string>
 #include <vector>
 
-/* Represents one contiguous aligned chunk of pattern P inside target T. */
-struct Segment {
-    int p_start;                         // 0-based start index in P (inclusive)
-    int p_end;                           // 0-based end index in P (exclusive)
-    std::vector<std::string> p_words;  
-    std::vector<std::char> p_matches;
-    std::vector<std::boolean> p_order;
+namespace matching {
 
-    int t_start;                         // 0-based start index in T (inclusive)
-    int t_end;                           // 0-based end index in T (exclusive)
-    std::vector<std::string> t_words;
-    std::vector<std::char> t_matches;
-    std::vector<std::boolean> t_order;
+using Segment = GlobalState::Segment;
+
+struct SegmentPair {
+    Segment passage;
+    Segment prompt;
 };
 
-/* Full output of the spliced semi-global alignment. */
-struct AlignmentResult {
-    int score;
-    std::vector<Segment> segments;
+class MatchingService {
+public:
+    // Compares prompt_words against GlobalState::passage.words word-by-word,
+    // updates both passage.matches and prompt in GlobalState atomically,
+    // and returns the matched SegmentPair list.
+    std::vector<SegmentPair> find_matches(const std::vector<std::string>& prompt_words);
+
+    std::string join_with_spacing(const std::vector<std::string>& words,
+                              const std::vector<std::string>& spacing);
+    static std::vector<std::string> split_words(const std::string& text);
+    static std::string join_words(const std::vector<std::string>& words);
 };
 
-/*
- * Finds the best fit of a short `pattern` inside a large `target`, allowing
- * free leading/trailing gaps in `target` and flat-cost jumps across large gaps.
- *
- * Time Complexity:  O(len(pattern) * len(target))
- * Space Complexity: O(len(pattern) * len(target))
- */
-AlignmentResult find_matches(
-    const std::vector<std::string>& target,
-    const std::vector<std::string>& pattern,
-    int match_score = 2,
-    int mismatch_penalty = 1,
-    int gap_penalty = 1,
-    int jump_penalty = 4,
-    bool allow_backward_jumps = false
-);
-
-/* Helper to join a vector of words with single spaces for display. */
-std::string join_words(const std::vector<std::string>& words);
-
-/* Helper to display alignment segments cleanly. */
-void print_result(
-    const std::vector<std::string>& target,
-    const std::vector<std::string>& pattern,
-    const AlignmentResult& res
-);
+} // namespace matching
