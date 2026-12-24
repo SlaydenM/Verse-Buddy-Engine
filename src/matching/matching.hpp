@@ -20,16 +20,18 @@ public:
     // Compares prompt_words against GlobalState::passage.words word-by-word,
     // updates both passage.matches and prompt in GlobalState atomically,
     // and returns the matched SegmentPair list.
-    std::vector<SegmentPair> find_matches(const std::vector<std::string>& prompt_words);
+    std::vector<SegmentPair> find_matches(
+                        const std::vector<std::string>& prompt_words,
+                        bool is_settled = true);
     void update_state(const std::vector<std::string>& target,
-                      const std::vector<char>& full_passage_matches,
-                      const std::vector<bool>& full_passage_order,
-                      int cursor_pos,
-                      const Segment& full_prompt,
-                      const std::vector<SegmentPair>& segments);
+                        const std::vector<char>& full_passage_matches,
+                        const std::vector<bool>& full_passage_order,
+                        int cursor_pos,
+                        const Segment& full_prompt,
+                        const std::vector<SegmentPair>& segments);
     std::vector<char> merge_matches(
-                      const std::vector<char> matches, 
-                      const std::vector<SegmentPair>& segments);
+                        const std::vector<char> matches, 
+                        const std::vector<SegmentPair>& segments);
 
     static std::vector<PhoneticKey> get_phonetic_keys(const std::vector<std::string>& words);
     static std::vector<std::string> split_words(const std::string& text);

@@ -68,7 +68,8 @@ bool words_equal(const string& a, const string& b) {
  * Space Complexity: O(len(prompt) * len(target))
  */
 vector<SegmentPair> MatchingService::find_matches(
-    const vector<string>& prompt_words) {
+    const vector<string>& prompt_words,
+    bool is_settled) {
     const Segment target_passage = GlobalState::instance().getPassage();
     const vector<string>& target = target_passage.words;
     const vector<string>& prompt = prompt_words;
@@ -95,7 +96,7 @@ vector<SegmentPair> MatchingService::find_matches(
                 d.passage.matches.clear();
                 d.passage.start_idx = 0;
                 d.passage.end_idx = 0;
-                d.prompt = empty_or_unmatched_prompt;
+                d.prompts.push_back(empty_or_unmatched_prompt);
                 d.cursorA = 0;
             },
             GlobalState::Field::Multiple);
@@ -327,6 +328,7 @@ vector<SegmentPair> MatchingService::find_matches(
     full_prompt.phoneticKeys = get_phonetic_keys(prompt);
     full_prompt.start_idx = 0;
     full_prompt.end_idx = M;
+    full_prompt.is_settled = is_settled;
 
     int passage_start = 0;
     int passage_end = 0;
@@ -368,18 +370,20 @@ vector<SegmentPair> MatchingService::find_matches(
         }
 
         // what is this?
-        // for (std::size_t k = 0; k < seg.prompt.matches.size(); ++k) {
-        //     const int idx = seg.prompt.start_idx + static_cast<int>(k);
-        //     if (idx >= 0 && idx < M) {
-        //         const auto u_idx = static_cast<std::size_t>(idx);
-        //         full_prompt.matches[u_idx] = seg.prompt.matches[k];
-        //         full_prompt.order[u_idx] = in_order;
-        //     }
-        // }
+        // Update the prompt colors
+        for (std::size_t k = 0; k < seg.prompt.matches.size(); ++k) {
+            const int idx = seg.prompt.start_idx + static_cast<int>(k);
+            if (idx >= 0 && idx < M) {
+                const auto u_idx = static_cast<std::size_t>(idx);
+                full_prompt.matches[u_idx] = seg.prompt.matches[k];
+                full_prompt.order[u_idx] = in_order;
+            }
+        }
     }
 
     update_state(target, full_passage_matches, full_passage_order, cursor_pos, full_prompt, segments);
 
+    
     std::cout << "[Matching] Aligned " << M << " prompt word(s) across "
               << segments.size() << " segment(s) (score=" << best_final_score << ")"
               << std::endl;
@@ -403,7 +407,14 @@ void MatchingService::update_state(const vector<string>& target,
                 // d.passage.end_idx = passage_end; // dont need to update start/end
                 d.cursorA = cursor_pos;
             }
-            d.prompt = full_prompt;
+            // else if (d.prompts.empty() || d.prompts.back().is_settled)
+            if (!d.prompts.empty() && ! d.prompts.back().is_settled)
+                d.prompts.back() = full_prompt;
+            else
+                d.prompts.push_back(full_prompt);
+            // else
+            // if (! d.prompts.back().is_settled)
+            // d.prompts.back() = full_prompt;
         },
         GlobalState::Field::Multiple
     );

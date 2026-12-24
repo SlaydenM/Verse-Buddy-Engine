@@ -79,12 +79,12 @@ int main() {
             auto res = asr_service.processAudio(data, bytes);
             if (res.has_transcript) {
                 auto words = matching::MatchingService::split_words(res.text);
-                matching_service.find_matches(words);
+                matching_service.find_matches(words, res.is_final);
             }
         };
 
-        handlers.onPrompt = [&](const std::vector<std::string>& words) {
-            matching_service.find_matches(words);
+        handlers.onPrompt = [&](const std::vector<std::string>& words, bool is_settled) {
+            matching_service.find_matches(words, is_settled);
         };
 
         handlers.onQuestion = [&](const std::string& question) {

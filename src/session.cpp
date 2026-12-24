@@ -227,9 +227,10 @@ private:
             } else if (msg.contains("prompt") && msg.at("prompt").isString()) {
                 words = splitWhitespace(msg.at("prompt").asString());
             }
+            bool is_settled = msg.contains("is_settled") && msg.at("is_settled").isBool() ? msg.at("is_settled").asBool() : false;
 
             if (owner_.handlers_.onPrompt) {
-                owner_.handlers_.onPrompt(words);
+                owner_.handlers_.onPrompt(words, is_settled);
             }
             return true;
         }

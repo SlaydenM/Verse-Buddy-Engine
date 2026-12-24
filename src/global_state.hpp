@@ -2,6 +2,7 @@
 
 #include "json_util.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -14,6 +15,8 @@
 
 class GlobalState {
 public:
+    static constexpr std::size_t kMaxPrompts = 5;
+
     struct PhoneticKey {
         std::string word;
         std::string primary;
@@ -37,6 +40,7 @@ public:
         std::vector<PhoneticKey> phoneticKeys;
         int start_idx = 0;
         int end_idx = 0;
+        bool is_settled = false;
 
         bool operator==(const Segment& other) const {
             return text == other.text &&
@@ -46,7 +50,8 @@ public:
                    order == other.order &&
                    phoneticKeys == other.phoneticKeys &&
                    start_idx == other.start_idx &&
-                   end_idx == other.end_idx;
+                   end_idx == other.end_idx &&
+                   is_settled == other.is_settled;
         }
         bool operator!=(const Segment& other) const { return !(*this == other); }
     };
@@ -66,7 +71,7 @@ public:
 
     struct Data {
         Segment passage;
-        Segment prompt;
+        std::vector<Segment> prompts;
         int cursorA = 0;
         int cursorB = 0;
         std::vector<DialogueResponse> dialogueResponses;
@@ -77,7 +82,7 @@ public:
 
     enum class Field {
         Passage,
-        Prompt,
+        Prompts,
         CursorA,
         CursorB,
         DialogueResponses,
@@ -116,7 +121,7 @@ public:
     // --- Getters ---
 
     Segment getPassage() const;
-    Segment getPrompt() const;
+    std::vector<Segment> getPrompts() const;
     int getCursorA() const;
     int getCursorB() const;
     std::vector<DialogueResponse> getDialogueResponses() const;
@@ -128,7 +133,8 @@ public:
     // --- Setters ---
 
     void setPassage(Segment value);
-    void setPrompt(Segment value);
+    void setPrompts(std::vector<Segment> value);
+    void appendPrompt(Segment entry);
     void setSegmentText(SegmentTarget target, std::string value);
     void setSegmentWords(SegmentTarget target, std::vector<std::string> value);
     void setSegmentSpacing(SegmentTarget target, std::vector<std::string> value);
@@ -137,6 +143,7 @@ public:
     void setSegmentPhoneticKeys(SegmentTarget target, std::vector<PhoneticKey> value);
     void setSegmentStartIdx(SegmentTarget target, int value);
     void setSegmentEndIdx(SegmentTarget target, int value);
+    void setSegmentIsSettled(SegmentTarget target, bool value);
     void setCursorA(int value);
     void setCursorB(int value);
     void setDialogueResponses(std::vector<DialogueResponse> value);
@@ -174,6 +181,7 @@ public:
                 std::unique_lock<std::shared_mutex> lock(mutex_);
                 Data prev = data_;
                 func(data_);
+                enforcePromptLimit(data_);
                 curr = data_;
                 diffJson = serializeDiffJson(prev, curr);
             }
@@ -183,6 +191,7 @@ public:
                 std::unique_lock<std::shared_mutex> lock(mutex_);
                 Data prev = data_;
                 auto res = func(data_);
+                enforcePromptLimit(data_);
                 curr = data_;
                 diffJson = serializeDiffJson(prev, curr);
                 return res;
@@ -201,6 +210,7 @@ private:
 
     GlobalState() = default;
 
+    static void enforcePromptLimit(Data& d);
     void notifyAll(Field changedField, const Data& snapshot, const std::string& diffJson);
 
     mutable std::shared_mutex mutex_;
