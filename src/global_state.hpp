@@ -20,9 +20,10 @@ public:
         std::string secondary;
 
         bool operator==(const PhoneticKey& other) const {
-            return word == other.word &&
-                   primary == other.primary &&
-                   secondary == other.secondary;
+            return ( !primary.empty() && !other.primary.empty() && primary == other.primary)
+                || ( !secondary.empty() && !other.secondary.empty() && secondary == other.secondary)
+                || ( !primary.empty() && !other.secondary.empty() && primary == other.secondary)
+                || ( !secondary.empty() && !other.primary.empty() && secondary == other.primary);
         }
         bool operator!=(const PhoneticKey& other) const { return !(*this == other); }
     };
@@ -86,6 +87,11 @@ public:
         Multiple
     };
 
+    enum class SegmentTarget {
+        Passage,
+        Prompt
+    };
+
     using ListenerId = std::uint64_t;
     using Listener = std::function<void(Field, const Data&)>;
     using DiffListener = std::function<void(const std::string& diffJson)>;
@@ -123,6 +129,14 @@ public:
 
     void setPassage(Segment value);
     void setPrompt(Segment value);
+    void setSegmentText(SegmentTarget target, std::string value);
+    void setSegmentWords(SegmentTarget target, std::vector<std::string> value);
+    void setSegmentSpacing(SegmentTarget target, std::vector<std::string> value);
+    void setSegmentMatches(SegmentTarget target, std::vector<char> value);
+    void setSegmentOrder(SegmentTarget target, std::vector<bool> value);
+    void setSegmentPhoneticKeys(SegmentTarget target, std::vector<PhoneticKey> value);
+    void setSegmentStartIdx(SegmentTarget target, int value);
+    void setSegmentEndIdx(SegmentTarget target, int value);
     void setCursorA(int value);
     void setCursorB(int value);
     void setDialogueResponses(std::vector<DialogueResponse> value);

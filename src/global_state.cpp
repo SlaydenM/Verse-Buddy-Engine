@@ -146,6 +146,16 @@ GlobalState::Segment parseSegment(const json::Value& segObj) {
     return seg;
 }
 
+GlobalState::Segment& resolveSegment(GlobalState::Data& d, GlobalState::SegmentTarget target) {
+    return target == GlobalState::SegmentTarget::Passage ? d.passage : d.prompt;
+}
+
+GlobalState::Field resolveSegmentField(GlobalState::SegmentTarget target) {
+    return target == GlobalState::SegmentTarget::Passage
+        ? GlobalState::Field::Passage
+        : GlobalState::Field::Prompt;
+}
+
 } // namespace
 
 // ============================================================
@@ -272,6 +282,62 @@ void GlobalState::setPassage(Segment value) {
 
 void GlobalState::setPrompt(Segment value) {
     withWriteLock([&](Data& d) { d.prompt = std::move(value); }, Field::Prompt);
+}
+
+void GlobalState::setSegmentText(SegmentTarget target, std::string value) {
+    withWriteLock(
+        [&](Data& d) { resolveSegment(d, target).text = std::move(value); },
+        resolveSegmentField(target)
+    );
+}
+
+void GlobalState::setSegmentWords(SegmentTarget target, std::vector<std::string> value) {
+    withWriteLock(
+        [&](Data& d) { resolveSegment(d, target).words = std::move(value); },
+        resolveSegmentField(target)
+    );
+}
+
+void GlobalState::setSegmentSpacing(SegmentTarget target, std::vector<std::string> value) {
+    withWriteLock(
+        [&](Data& d) { resolveSegment(d, target).spacing = std::move(value); },
+        resolveSegmentField(target)
+    );
+}
+
+void GlobalState::setSegmentMatches(SegmentTarget target, std::vector<char> value) {
+    withWriteLock(
+        [&](Data& d) { resolveSegment(d, target).matches = std::move(value); },
+        resolveSegmentField(target)
+    );
+}
+
+void GlobalState::setSegmentOrder(SegmentTarget target, std::vector<bool> value) {
+    withWriteLock(
+        [&](Data& d) { resolveSegment(d, target).order = std::move(value); },
+        resolveSegmentField(target)
+    );
+}
+
+void GlobalState::setSegmentPhoneticKeys(SegmentTarget target, std::vector<PhoneticKey> value) {
+    withWriteLock(
+        [&](Data& d) { resolveSegment(d, target).phoneticKeys = std::move(value); },
+        resolveSegmentField(target)
+    );
+}
+
+void GlobalState::setSegmentStartIdx(SegmentTarget target, int value) {
+    withWriteLock(
+        [&](Data& d) { resolveSegment(d, target).start_idx = value; },
+        resolveSegmentField(target)
+    );
+}
+
+void GlobalState::setSegmentEndIdx(SegmentTarget target, int value) {
+    withWriteLock(
+        [&](Data& d) { resolveSegment(d, target).end_idx = value; },
+        resolveSegmentField(target)
+    );
 }
 
 void GlobalState::setCursorA(int value) {

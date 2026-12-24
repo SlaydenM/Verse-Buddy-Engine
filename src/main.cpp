@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+using PhoneticKey = GlobalState::PhoneticKey;
+using SegmentTarget = GlobalState::SegmentTarget;
+
+
 int main() {
     try {
         const std::string model_dir = "/models/sherpa-onnx-streaming-zipformer-en-2023-06-26";
@@ -24,6 +28,11 @@ int main() {
         session::Session::Handlers handlers;
 
         handlers.onConnect = [&]() {
+            std::vector<std::string> words = GlobalState::instance().getPassage().words;
+            std::vector<PhoneticKey> keys = matching_service.get_phonetic_keys(words);
+
+            GlobalState::instance().setSegmentPhoneticKeys(SegmentTarget::Passage, keys);
+
             std::cout << "[Main] Client initialized GlobalState ("
                       << GlobalState::instance().getPassage().words.size()
                       << " target words loaded)." << std::endl;

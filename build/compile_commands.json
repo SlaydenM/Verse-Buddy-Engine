@@ -1,56 +1,50 @@
 [
 {
   "directory": "/app/build",
-  "command": "/usr/bin/c++ -I/opt/sherpa-onnx/include -O3 -DNDEBUG -std=c++20 -o CMakeFiles/server.dir/src/main.cpp.o -c /app/src/main.cpp",
+  "command": "/usr/bin/c++  -I/opt/sherpa-onnx/include -g -std=c++20 -o CMakeFiles/server.dir/src/main.cpp.o -c /app/src/main.cpp",
   "file": "/app/src/main.cpp",
   "output": "CMakeFiles/server.dir/src/main.cpp.o"
 },
 {
   "directory": "/app/build",
-  "command": "/usr/bin/c++ -I/opt/sherpa-onnx/include -O3 -DNDEBUG -std=c++20 -o CMakeFiles/server.dir/src/GlobalState.cpp.o -c /app/src/GlobalState.cpp",
-  "file": "/app/src/GlobalState.cpp",
-  "output": "CMakeFiles/server.dir/src/GlobalState.cpp.o"
+  "command": "/usr/bin/c++  -I/opt/sherpa-onnx/include -g -std=c++20 -o CMakeFiles/server.dir/src/global_state.cpp.o -c /app/src/global_state.cpp",
+  "file": "/app/src/global_state.cpp",
+  "output": "CMakeFiles/server.dir/src/global_state.cpp.o"
 },
 {
   "directory": "/app/build",
-  "command": "/usr/bin/c++ -I/opt/sherpa-onnx/include -O3 -DNDEBUG -std=c++20 -o CMakeFiles/server.dir/src/session.cpp.o -c /app/src/session.cpp",
+  "command": "/usr/bin/c++  -I/opt/sherpa-onnx/include -g -std=c++20 -o CMakeFiles/server.dir/src/session.cpp.o -c /app/src/session.cpp",
   "file": "/app/src/session.cpp",
   "output": "CMakeFiles/server.dir/src/session.cpp.o"
 },
 {
   "directory": "/app/build",
-  "command": "/usr/bin/c++ -I/opt/sherpa-onnx/include -O3 -DNDEBUG -std=c++20 -o CMakeFiles/server.dir/src/asr.cpp.o -c /app/src/asr.cpp",
+  "command": "/usr/bin/c++  -I/opt/sherpa-onnx/include -g -std=c++20 -o CMakeFiles/server.dir/src/asr.cpp.o -c /app/src/asr.cpp",
   "file": "/app/src/asr.cpp",
   "output": "CMakeFiles/server.dir/src/asr.cpp.o"
 },
 {
   "directory": "/app/build",
-  "command": "/usr/bin/c++ -I/opt/sherpa-onnx/include -O3 -DNDEBUG -std=c++20 -o CMakeFiles/server.dir/src/dialogue.cpp.o -c /app/src/dialogue.cpp",
+  "command": "/usr/bin/c++  -I/opt/sherpa-onnx/include -g -std=c++20 -o CMakeFiles/server.dir/src/dialogue.cpp.o -c /app/src/dialogue.cpp",
   "file": "/app/src/dialogue.cpp",
   "output": "CMakeFiles/server.dir/src/dialogue.cpp.o"
 },
 {
   "directory": "/app/build",
-  "command": "/usr/bin/c++ -O3 -DNDEBUG -std=c++20 -o CMakeFiles/health_check.dir/src/health.cpp.o -c /app/src/health.cpp",
+  "command": "/usr/bin/c++  -I/opt/sherpa-onnx/include -g -std=c++20 -o CMakeFiles/server.dir/src/matching/matching.cpp.o -c /app/src/matching/matching.cpp",
+  "file": "/app/src/matching/matching.cpp",
+  "output": "CMakeFiles/server.dir/src/matching/matching.cpp.o"
+},
+{
+  "directory": "/app/build",
+  "command": "/usr/bin/c++   -g -std=c++20 -o CMakeFiles/health_check.dir/src/health.cpp.o -c /app/src/health.cpp",
   "file": "/app/src/health.cpp",
   "output": "CMakeFiles/health_check.dir/src/health.cpp.o"
 },
 {
   "directory": "/app/build",
-  "command": "/usr/bin/c++ -O3 -DNDEBUG -std=c++20 -o CMakeFiles/test_sender.dir/src/test_sender.cpp.o -c /app/src/test_sender.cpp",
+  "command": "/usr/bin/c++   -g -std=c++20 -o CMakeFiles/test_sender.dir/src/test_sender.cpp.o -c /app/src/test_sender.cpp",
   "file": "/app/src/test_sender.cpp",
   "output": "CMakeFiles/test_sender.dir/src/test_sender.cpp.o"
-},
-{
-  "directory": "/app/build",
-  "command": "/usr/bin/c++ -I/app/src/matching -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic -o CMakeFiles/matching.dir/src/matching/matching.cpp.o -c /app/src/matching/matching.cpp",
-  "file": "/app/src/matching/matching.cpp",
-  "output": "CMakeFiles/matching.dir/src/matching/matching.cpp.o"
-},
-{
-  "directory": "/app/build",
-  "command": "/usr/bin/c++ -I/app/src/matching -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic -o CMakeFiles/test_matching.dir/src/matching/test_matching.cpp.o -c /app/src/matching/test_matching.cpp",
-  "file": "/app/src/matching/test_matching.cpp",
-  "output": "CMakeFiles/test_matching.dir/src/matching/test_matching.cpp.o"
 }
 ]

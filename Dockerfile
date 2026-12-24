@@ -17,6 +17,7 @@ RUN apt-get update && apt-get install -y \
     entr \
     bzip2 \
     libboost-dev \
+    gdb \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

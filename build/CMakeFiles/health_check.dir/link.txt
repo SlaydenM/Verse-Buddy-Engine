@@ -1,0 +1,1 @@
+/usr/bin/c++ -g CMakeFiles/health_check.dir/src/health.cpp.o -o health_check 

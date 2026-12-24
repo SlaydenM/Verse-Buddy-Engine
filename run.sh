@@ -1,0 +1,1 @@
+find /app/src -type f | entr -r sh -c "cmake --build /build -j && /build/server"

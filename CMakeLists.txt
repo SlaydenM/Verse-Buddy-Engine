@@ -20,6 +20,7 @@ add_executable(server
     src/asr.cpp
     src/dialogue.cpp
     src/matching/matching.cpp
+    src/matching/double-metaphone/double_metaphone.cpp
 )
 
 target_include_directories(server PRIVATE

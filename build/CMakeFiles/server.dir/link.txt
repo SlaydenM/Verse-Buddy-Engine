@@ -1,0 +1,1 @@
+/usr/bin/c++ -g CMakeFiles/server.dir/src/main.cpp.o CMakeFiles/server.dir/src/global_state.cpp.o CMakeFiles/server.dir/src/session.cpp.o CMakeFiles/server.dir/src/asr.cpp.o CMakeFiles/server.dir/src/dialogue.cpp.o CMakeFiles/server.dir/src/matching/matching.cpp.o -o server   -L/opt/sherpa-onnx/lib  -Wl,-rpath,/opt/sherpa-onnx/lib -lsherpa-onnx-c-api 
