@@ -104,7 +104,7 @@ bool AsrService::start(const std::string& hotwords) {
         std::cout << "[ASR] Model loaded successfully." << std::endl;
     }
 
-    stream_ = make_stream(recognizer_.get(), active_hotwords_);
+    stream_ = \(recognizer_.get(), active_hotwords_);
     last_sent_text_.clear();
     active_ = true;
     std::cout << "[ASR] Session started." << std::endl;

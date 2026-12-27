@@ -1,0 +1,54 @@
+services:
+  dialogue-manager:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: dialogue-manager-demo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:8080"
+    environment:
+      LLAMA_CACHE: /models
+    volumes:
+      - ./models:/models
+      - ./kv-cache:/cache
+      - ./demo_client.py:/app/demo_client.py
+    command:
+      - --hf-repo
+      - unsloth/Qwen3.5-4B-GGUF:Q4_K_M
+      # - unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL
+      - --no-mmproj
+      - --alias
+      - dialogue-manager
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      # - --n-gpu-layers
+      # - "all"
+      - --fit 
+      - "off"
+      - --ctx-size
+      - "4096"
+      - --parallel
+      - "1"
+      - --jinja
+      - --flash-attn
+      - "on"
+      - --cache-type-k
+      - q8_0
+      - --cache-type-v
+      - q8_0
+      - --kv-unified
+      - --cache-ram
+      - "4096"
+      - --cache-disk
+      - /cache/dialogue-manager
+      - --chat-template-kwargs
+      - '{"enable_thinking":false}'
+      - --verbose
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
