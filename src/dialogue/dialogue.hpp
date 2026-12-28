@@ -7,17 +7,16 @@
 #include <string>
 #include <functional>
 #include <nlohmann/json.hpp>
-#include <string>
 #include <string_view>
-
 
 namespace dialogue {
 
 class DialogueManager {
 public:
+    using TokenCallback = std::function<void(std::string_view)>;
     struct Handlers {
-        std::function<void()> onResponseStream;
-        std::function<void()> onResponseComplete;
+        std::function<void(std::string_view)> onResponseStream;
+        std::function<void(std::string_view)> onResponseComplete;
         std::function<bool()> onStart;
         std::function<void()> onStop;
         // std::function<void()> onReset;
@@ -26,12 +25,11 @@ public:
         // std::function<void(const void* data, std::size_t bytes)> onAudio;
     };
 
-    using TokenCallback = std::function<void(std::string_view)>;
 
     
 
     explicit DialogueManager(
-        std::string base_url = "http://127.0.0.1:8081",
+        std::string base_url = "host.docker.internal:8081",
         std::string passage = default_passage());
 
     void wait_for_server(int timeout_s = 180) const;
@@ -52,11 +50,18 @@ public:
     // Appends a DialogueResponse (with prompt + fresh UTC timestamp) directly to GlobalState
     // GlobalState::DialogueResponse handleQuestion(const std::string prompt);
 
-    void setHandlers(Handlers handlers);
+    void setHandlers(DialogueManager::Handlers handlers);
 
     void run();
 
 private:
+    // struct SseContext {
+    //     std::string buffer;
+    //     const std::function<void(const std::string)>* on_data_line = nullptr;
+    //     std::exception_ptr exception = nullptr;
+    // };
+    // static void dispatch_sse_line(const std::string raw_line, SseContext& ctx);
+    // static size_t write_sse_chunks(char* ptr, size_t size, size_t nmemb, void* userdata);
 static 
     std::string build_system_prompt(const std::string passage);
 
@@ -79,6 +84,13 @@ static
     mutable std::mutex mutex_;
     std::string response_;
     Handlers handlers_;
+};
+
+struct SseContext {
+    std::string buffer;
+    const std::function<void(const std::string)>* on_data_line = nullptr;
+    std::exception_ptr exception = nullptr;
+    const DialogueManager::Handlers* handlers = nullptr;
 };
 
 } // namespace dialogue

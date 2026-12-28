@@ -1,4 +1,5 @@
 #include "global_state.hpp"
+#include "json_util.hpp"
 #include "asr.hpp"
 #include "dialogue/dialogue.hpp"
 #include "matching/matching.hpp"
@@ -7,7 +8,10 @@
 #include <atomic>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
+#include <functional>
+#include <string_view>
 
 using PhoneticKey = GlobalState::PhoneticKey;
 using SegmentTarget = GlobalState::SegmentTarget;
@@ -23,10 +27,13 @@ int main() {
         session::Session ws_session("0.0.0.0", 8080);
 
         std::atomic<bool> session_active{false};
+        std::atomic<bool> dialogue_busy{false};
+        std::jthread dialogue_thread;
 
         session::Session::Handlers session_handlers;
         dialogue::DialogueManager::Handlers dialogue_handlers;
 
+        // Session handlers
         session_handlers.onConnect = [&]() {
             std::vector<std::string> words = GlobalState::instance().getPassage().words;
             std::vector<PhoneticKey> keys = matching_service.get_phonetic_keys(words);
@@ -87,26 +94,46 @@ int main() {
             matching_service.find_matches(words, is_settled);
         };
 
-        // session_handlers.onQuestion = [&](const std::string& question) {
-        //     dialogue_manager.handleQuestion(question);
-        // };
+        session_handlers.onQuestion = [&](const std::string& question) {
+            if (dialogue_busy.exchange(true)) {
+                ws_session.sendJson(R"({"type":"error","message":"Dialogue is still streaming a response."})");
+                return;
+            }
+            if (dialogue_thread.joinable()) {
+                dialogue_thread.join();
+            }
+            dialogue_thread = std::jthread([&dialogue_manager, &ws_session, &dialogue_busy, question]() {
+                try {
+                    dialogue_manager.wait_for_server();
+                    dialogue_manager.warm_prefix_cache();
+                    dialogue_manager.stream_response(2, "While sable tide-lines", question);
+                } catch (const std::exception& e) {
+                    std::cerr << "[Main] Dialogue error: " << e.what() << std::endl;
+                    ws_session.sendJson(R"({"type":"error","message":)" + json::quote(e.what()) + "}");
+                }
+                ws_session.sendJson(R"({"type":"dialogue_done"})");
+                dialogue_busy.store(false);
+            });
+        };
 
         ws_session.setHandlers(std::move(session_handlers));
-        ws_session.run();
 
+        // Dialogue handlers
+        dialogue_handlers.onResponseStream = [&](const std::string_view delta) {
+            std::cout << "Raw:" << delta << std::endl;
 
-        dialogue_handlers.onResponseStream = [&]() {
-            std::cout << "[Main] Dialogue stream." << std::endl;
+            ws_session.send(delta);
+        };
+            // std::cout << "[Main] Dialogue stream." << std::endl;
             // stream directly with session
-        };
-
-        dialogue_handlers.onResponseComplete = [&]() {
-            std::cout << "[Main] Response complete." << std::endl;
-            // update state => update session
-        };
-
+        // dialogue_handlers.onResponseComplete = [&]() {
+        //     std::cout << "[Main] Response complete." << std::endl;
+        //     // update state => update session
+        // };
         dialogue_manager.setHandlers(std::move(dialogue_handlers));
-        // dialogue_manager.run();
+
+        ws_session.run(); // Must run last after dialogue handlers are set
+
     } catch (const std::exception& e) {
         std::cerr << "Fatal: " << e.what() << std::endl;
         return 1;

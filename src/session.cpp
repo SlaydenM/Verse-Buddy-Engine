@@ -12,6 +12,7 @@
 #include <iostream>
 #include <sstream>
 #include <utility>
+#include <string_view>
 
 namespace session {
 
@@ -61,6 +62,15 @@ public:
             [self](beast::error_code ec, std::size_t) {
                 self->onHttpRead(ec);
             });
+    }
+    
+    void send(const std::string_view msg) {
+        auto self = shared_from_this();
+        std::string payload(msg);
+        net::post(ws_.get_executor(), [self, payload = std::move(payload)]() mutable {
+            std::cout << "Sending: " << payload << std::endl;
+            self->enqueueText(R"({"type":"dialogue_delta","delta":)" + json::quote(payload) + "}");
+        });
     }
 
     void sendDiffJson(std::string diffJson) {
@@ -354,6 +364,29 @@ void Session::setHandlers(Handlers handlers) {
     handlers_ = std::move(handlers);
 }
 
+void Session::send(const std::string_view msg) {
+    std::shared_ptr<ClientConnection> self;
+    {
+        std::lock_guard<std::mutex> lock(active_client_mutex_);
+        self = active_client_.lock();
+    }
+    if (self) {
+        self->send(msg);
+    }
+}
+
+void Session::sendJson(std::string payload) {
+    std::shared_ptr<ClientConnection> self;
+    {
+        std::lock_guard<std::mutex> lock(active_client_mutex_);
+        self = active_client_.lock();
+    }
+    if (self) {
+        self->sendDiffJson(std::move(payload));
+    }
+}
+
+
 void Session::reset() {
     GlobalState::instance().reset();
     if (handlers_.onReset) {
@@ -377,7 +410,10 @@ void Session::doAccept() {
         [this](beast::error_code ec, tcp::socket socket) {
             if (!ec) {
                 auto client = std::make_shared<ClientConnection>(*this, std::move(socket));
-                active_client_ = client;
+                {
+                    std::lock_guard<std::mutex> lock(active_client_mutex_);
+                    active_client_ = client;
+                }
                 client->start();
                 // Single-client mode: wait until this client disconnects before accepting again
             } else if (ec != net::error::operation_aborted) {
@@ -391,7 +427,10 @@ void Session::doAccept() {
 
 void Session::onClientClosed() {
     net::post(ioc_, [this]() {
-        active_client_.reset();
+        {
+            std::lock_guard<std::mutex> lock(active_client_mutex_);
+            active_client_.reset();
+        }
         if (running_.load() && acceptor_.is_open()) {
             std::cout << "[Session] Ready for next client connection." << std::endl;
             doAccept();

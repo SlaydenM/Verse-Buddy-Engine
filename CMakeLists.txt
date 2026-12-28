@@ -87,19 +87,19 @@ target_link_libraries(test_sender PRIVATE Threads::Threads)
 # endif()
 
 # Dialogue executable
-add_executable(dialogue
-    # src/dialogue/dialogue.cpp
-    # src/dialogue/dialogue-stream.cpp
-    src/dialogue/main.cpp
-)
-# target_link_libraries(dialogue PRIVATE Threads::Threads)
+# add_executable(dialogue
+#     # src/dialogue/dialogue.cpp
+#     # src/dialogue/dialogue-stream.cpp
+#     src/dialogue/main.cpp
+# )
+# # target_link_libraries(dialogue PRIVATE Threads::Threads)
 
 
-target_sources(dialogue PRIVATE
-    src/dialogue/dialogue.cpp
-    src/dialogue/dialogue-stream.cpp
-)
-target_link_libraries(dialogue PRIVATE
-    CURL::libcurl
-    nlohmann_json::nlohmann_json
-)
+# target_sources(dialogue PRIVATE
+#     src/dialogue/dialogue.cpp
+#     src/dialogue/dialogue-stream.cpp
+# )
+# target_link_libraries(dialogue PRIVATE
+#     CURL::libcurl
+#     nlohmann_json::nlohmann_json
+# )

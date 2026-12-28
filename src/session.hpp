@@ -7,8 +7,10 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
+#include <string_view>
 
 namespace session {
 
@@ -33,6 +35,11 @@ public:
 
     // Register callbacks from main before calling run()
     void setHandlers(Handlers handlers);
+    
+    void send(const std::string_view msg);
+
+    // Posts a pre-serialized JSON text frame to the active client (thread-safe)
+    void sendJson(std::string payload);
 
     // Resets GlobalState and invokes onReset handler
     void reset();
@@ -57,6 +64,7 @@ private:
 
     boost::asio::io_context ioc_{1};
     boost::asio::ip::tcp::acceptor acceptor_;
+    std::mutex active_client_mutex_;
     std::weak_ptr<ClientConnection> active_client_;
     std::atomic<bool> running_{false};
 };

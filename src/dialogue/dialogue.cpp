@@ -49,12 +49,6 @@ size_t write_to_string(char* ptr, size_t size, size_t nmemb, void* userdata) {
     return total;
 }
 
-struct SseContext {
-    std::string buffer;
-    const std::function<void(const std::string)>* on_data_line = nullptr;
-    std::exception_ptr exception = nullptr;
-};
-
 void dispatch_sse_line(const std::string raw_line, SseContext& ctx) {
     std::string line = raw_line;
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
@@ -88,7 +82,7 @@ size_t write_sse_chunks(char* ptr, size_t size, size_t nmemb, void* userdata) {
         return 0;  // Abort transfer cleanly
     }
 
-    // std::cout << "wrote";
+    // ctx->handlers->onResponseStream(std::string delta);
 
     return total;
 }
@@ -142,10 +136,10 @@ std::string DialogueManager::build_system_prompt(const std::string passage) {
         "A deterministic aligner handles exact word matching. You ONLY receive unmatched speech residuals and cursor state.\n\n"
         "Return compact single-line json with an \"actions\" array containing ONLY \"type\" and \"reply\". Multiple actions may co-occur.\n\n"
         "Action rules:\n"
-        "- ignore: Fillers or self-talk (\"umm\", \"oh shoot\", \"wait\", \"let me think\"). Set reply=\"\".\n"
+        // "- ignore: Fillers or self-talk (\"umm\", \"oh shoot\", \"wait\", \"let me think\"). Set reply=\"\".\n"
         "- answer_question: 1 short sentence under 20 words answering from the passage, ending with a quick prompt to recite that line.\n"
         "- give_hint: 1 short imagery or rhythm cue under 15 words. Never reveal the full line.\n"
-        "- meta_command: Navigation requests (skip, jump, restart, pause). Set reply=\"\".\n\n"
+        // "- meta_command: Navigation requests (skip, jump, restart, pause). Set reply=\"\".\n\n"
         "PASSAGE:\n" +
         passage + "\n";
 }
@@ -259,6 +253,7 @@ void DialogueManager::http_post_sse(
 
     SseContext ctx;
     ctx.on_data_line = &on_data_line;
+    ctx.handlers = &handlers_;
 
     curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get());
@@ -293,7 +288,7 @@ void DialogueManager::wait_for_server(int timeout_s) const {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
 
     while (std::chrono::steady_clock::now() < deadline) {
-        std::cout << http_get_status("/health", 3) << '\n';
+        // std::cout << http_get_status("/health", 3) << '\n';
         if (http_get_status("/health", 3) == 200) {
             std::cout << "Server ready.\n\n";
             return;
@@ -425,8 +420,8 @@ nlohmann::json DialogueManager::stream_response(
                 first_reply_ms = now_ms;
                 has_first_reply = true;
             }
-            if (on_token) {
-                on_token(live_text);
+            if (this->handlers_.onResponseStream) { //this->handlers_.onResponseStream
+                this->handlers_.onResponseStream(live_text);
             } else {
                 std::cout << live_text << std::flush;
             }
@@ -464,8 +459,17 @@ nlohmann::json DialogueManager::stream_response(
     nlohmann::json actions = nlohmann::json::array();
     try {
         const nlohmann::json parsed = nlohmann::json::parse(raw_output);
+        std::cout << "Parsed: " << parsed.dump() << '\n';
         actions = parsed.value("actions", nlohmann::json::array());
         std::cout << "Actions    | " << actions.dump() << '\n';
+
+        if (parsed.contains("actions") && !parsed["actions"].empty() &&
+            parsed["actions"][0].contains("reply")) {
+            std::string reply = parsed["actions"][0]["reply"].get<std::string>();
+            std::cout << "Reply      | " << reply << '\n';
+
+            // this->handlers_.onResponseComplete(reply);
+        }
     } catch (const nlohmann::json::parse_error& e) {
         std::cout << "JSONDecodeError (" << e.what() << ") | RAW OUTPUT: " << raw_output << '\n';
     }
