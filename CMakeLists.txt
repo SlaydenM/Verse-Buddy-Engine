@@ -8,6 +8,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 find_package(Boost REQUIRED)
 find_package(Threads REQUIRED)
+find_package(CURL REQUIRED)
+find_package(nlohmann_json REQUIRED)
 
 set(SHERPA_ONNX_DIR "/opt/sherpa-onnx")
 
@@ -18,7 +20,8 @@ add_executable(server
     src/global_state.cpp
     src/session.cpp
     src/asr.cpp
-    src/dialogue.cpp
+    src/dialogue/dialogue.cpp
+    src/dialogue/dialogue-stream.cpp
     src/matching/matching.cpp
     src/matching/double-metaphone/double_metaphone.cpp
 )
@@ -35,6 +38,9 @@ target_link_libraries(server PRIVATE
     Boost::headers
     Threads::Threads
     sherpa-onnx-c-api
+    
+    CURL::libcurl
+    nlohmann_json::nlohmann_json
 )
 
 set_target_properties(server PROPERTIES
@@ -79,3 +85,21 @@ target_link_libraries(test_sender PRIVATE Threads::Threads)
 
 #     add_test(NAME matching_tests COMMAND test_matching)
 # endif()
+
+# Dialogue executable
+add_executable(dialogue
+    # src/dialogue/dialogue.cpp
+    # src/dialogue/dialogue-stream.cpp
+    src/dialogue/main.cpp
+)
+# target_link_libraries(dialogue PRIVATE Threads::Threads)
+
+
+target_sources(dialogue PRIVATE
+    src/dialogue/dialogue.cpp
+    src/dialogue/dialogue-stream.cpp
+)
+target_link_libraries(dialogue PRIVATE
+    CURL::libcurl
+    nlohmann_json::nlohmann_json
+)

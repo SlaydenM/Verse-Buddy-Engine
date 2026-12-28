@@ -18,6 +18,8 @@ RUN apt-get update && apt-get install -y \
     bzip2 \
     libboost-dev \
     gdb \
+    libcurl4-openssl-dev \
+    nlohmann-json3-dev \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

@@ -13,8 +13,9 @@ services:
       - ./demo_client.py:/app/demo_client.py
     command:
       - --hf-repo
-      - unsloth/Qwen3.5-4B-GGUF:Q4_K_M
-      # - unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL
+      - unsloth/Qwen3.5-4B-GGUF:Q4_K_M # Best balance
+      # - unsloth/Qwen3.5-9B-GGUF:UD-Q4_K_XL # Best result
+      # - unsloth/Qwen3.5-2B-GGUF:Q4_K_M # Best memory
       - --no-mmproj
       - --alias
       - dialogue-manager
@@ -22,14 +23,18 @@ services:
       - 0.0.0.0
       - --port
       - "8080"
-      # - --n-gpu-layers
-      # - "all"
-      - --fit 
+      - --n-gpu-layers
+      - all
+      - --fit
       - "off"
       - --ctx-size
-      - "4096"
+      - "2048"
       - --parallel
       - "1"
+      - --batch-size
+      - "512"
+      - --ubatch-size
+      - "256"
       - --jinja
       - --flash-attn
       - "on"
@@ -39,12 +44,12 @@ services:
       - q8_0
       - --kv-unified
       - --cache-ram
-      - "4096"
-      - --cache-disk
-      - /cache/dialogue-manager
+      - "2048"
+      # - --cache-disk
+      # - /cache/dialogue-manager
       - --chat-template-kwargs
       - '{"enable_thinking":false}'
-      - --verbose
+      # - --verbose
     deploy:
       resources:
         reservations:

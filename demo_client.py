@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -18,17 +19,17 @@ Line 6: And silver frost collects along the stone,
 Line 7: Each patient watchman climbs the narrow hill,
 Line 8: To guard the luminous beacon left alone."""
 
-# Keep this prefix 100% static for the entire session so KV cache hits every turn.
+# Static prefix for KV cache reuse across turns.
 SYSTEM_PROMPT = f"""You are the Dialogue Manager for a live verbatim recitation tutor.
-A deterministic aligner already handles exact word matching. You ONLY receive unmatched speech residuals along with the user's current cursor state.
+A deterministic aligner handles exact word matching. You ONLY receive unmatched speech residuals and cursor state.
 
-Return a JSON object containing an "actions" array. Multiple actions may co-occur for a single utterance (for example, ignoring a filler phrase AND answering a question in the same breath).
+Return compact single-line JSON with an "actions" array containing ONLY "type" and "reply". Multiple actions may co-occur.
 
 Action rules:
-- ignore: Fillers, disfluencies, or self-talk ("umm", "oh shoot", "wait", "let me think"). Set reply="", hint_level=0, command="none", target_stanza=0.
-- answer_question: Answer concisely in 1-2 sentences using the passage context, explain why the author chose the exact wording/rhythm, and end with a short re-binding prompt telling the learner to recite the line containing that word.
-- give_hint: Never spoil the full line unless requested (hint_level=4). Default to hint_level=1 (imagery/meaning cue) or 2 (rhythm/rhyme cue).
-- meta_command: Map navigation intents to command (restart_passage, jump_to_stanza, skip_line, pause_session).
+- ignore: Fillers or self-talk ("umm", "oh shoot", "wait", "let me think"). Set reply="".
+- answer_question: 1 short sentence under 20 words answering from the passage, ending with a quick prompt to recite that line.
+- give_hint: 1 short imagery or rhythm cue under 15 words. Never reveal the full line.
+- meta_command: Navigation requests (skip, jump, restart, pause). Set reply="".
 
 PASSAGE:
 {PASSAGE}
@@ -46,29 +47,11 @@ ACTION_SCHEMA = {
                         "type": "string",
                         "enum": ["ignore", "answer_question", "give_hint", "meta_command"],
                     },
-                    # "span": {
-                    #     "type": "string",
-                    #     "description": "Slice of the user's utterance this action addresses.",
-                    # },
                     "reply": {
                         "type": "string",
-                        "description": "Response text for answer_question or give_hint; empty string otherwise. Response less than 30 words",
+                        "maxLength": 160,
                     },
-                    # "hint_level": {
-                    #     "type": "integer",
-                    #     "minimum": 0,
-                    #     "maximum": 4,
-                    # },
-                    # "command": {
-                    #     "type": "string",
-                    #     "enum": ["none", "restart_passage", "jump_to_stanza", "skip_line", "pause_session"],
-                    # },
-                    # "target_stanza": {
-                    #     "type": "integer",
-                    #     "minimum": 0,
-                    # },
                 },
-                # "required": ["type", "span", "reply", "hint_level", "command", "target_stanza"],
                 "required": ["type", "reply"],
                 "additionalProperties": False,
             },
@@ -77,6 +60,51 @@ ACTION_SCHEMA = {
     "required": ["actions"],
     "additionalProperties": False,
 }
+
+
+class ReplyStreamExtractor:
+    """Incrementally extracts and unescapes JSON 'reply' strings as SSE tokens arrive."""
+
+    _KEY_PATTERN = re.compile(r'"reply"\s*:\s*"$')
+
+    def __init__(self) -> None:
+        self.in_reply = False
+        self.escape = False
+        self.tail = ""
+        self.printed_any = False
+        self.current_reply_has_chars = False
+
+    def feed(self, chunk: str) -> str:
+        out: list[str] = []
+        for ch in chunk:
+            if not self.in_reply:
+                self.tail = (self.tail + ch)[-16:]
+                if self._KEY_PATTERN.search(self.tail):
+                    self.in_reply = True
+                    self.escape = False
+                    self.current_reply_has_chars = False
+                    self.tail = ""
+                continue
+
+            if self.escape:
+                unescaped = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}.get(ch, ch)
+                out.append(self._emit(unescaped))
+                self.escape = False
+            elif ch == "\\":
+                self.escape = True
+            elif ch == '"':
+                self.in_reply = False
+            else:
+                out.append(self._emit(ch))
+        return "".join(out)
+
+    def _emit(self, ch: str) -> str:
+        prefix = ""
+        if not self.current_reply_has_chars and self.printed_any:
+            prefix = "\n"
+        self.current_reply_has_chars = True
+        self.printed_any = True
+        return prefix + ch
 
 
 def wait_for_server(timeout_s: int = 180) -> None:
@@ -94,55 +122,38 @@ def wait_for_server(timeout_s: int = 180) -> None:
     raise RuntimeError("Timed out waiting for llama-server (check `docker compose logs -f`).")
 
 
-def post_chat(messages: list[dict], max_tokens: int = 128, use_schema: bool = True) -> dict:
+def warm_prefix_cache() -> None:
+    print("=== Warming KV Prefix Cache (Cold Prefill) ===")
     payload = {
         "model": "dialogue-manager",
-        "messages": messages,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": "warmup"},
+        ],
         "temperature": 0.1,
-        "max_tokens": max_tokens,
+        "max_tokens": 1,
         "cache_prompt": True,
+        "stream": False,
     }
-    if use_schema:
-        payload["response_format"] = {
-            "type": "json_schema",
-            "json_schema": {
-                "name": "dialogue_actions",
-                "strict": True,
-                "schema": ACTION_SCHEMA,
-            },
-        }
-
     req = urllib.request.Request(
         f"{BASE_URL}/v1/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def warm_prefix_cache() -> None:
-    print("=== Warming KV Prefix Cache (Cold Prefill) ===")
     t0 = time.perf_counter()
-    res = post_chat(
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": "warmup"},
-        ],
-        max_tokens=1,
-        use_schema=False,
-    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
     elapsed_ms = (time.perf_counter() - t0) * 1000
-    timings = res.get("timings", {})
+    t = res.get("timings", {})
     print(
-        f"Cold prefill done | cached={timings.get('cache_n', 0)} tok | "
-        f"evaluated={timings.get('prompt_n', 0)} tok | "
-        f"prompt_ms={timings.get('prompt_ms', 0):.1f}ms | wall={elapsed_ms:.1f}ms\n"
+        f"Cold prefill | cached={t.get('cache_n', 0)} tok | "
+        f"evaluated={t.get('prompt_n', 0)} tok | "
+        f"prompt_ms={t.get('prompt_ms', 0):.1f}ms | wall={elapsed_ms:.1f}ms\n"
     )
 
 
-def send_residual(cursor_line: int, last_matched: str, residual: str) -> None:
+def send_residual_stream(cursor_line: int, last_matched: str, residual: str) -> None:
     user_payload = json.dumps(
         {
             "cursor_line": cursor_line,
@@ -150,31 +161,104 @@ def send_residual(cursor_line: int, last_matched: str, residual: str) -> None:
             "unmatched_residual": residual,
         }
     )
-
-    t0 = time.perf_counter()
-    res = post_chat(
-        messages=[
+    payload = {
+        "model": "dialogue-manager",
+        "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_payload},
         ],
-        max_tokens=256,
-        use_schema=True,
-    )
-    elapsed_ms = (time.perf_counter() - t0) * 1000
+        "temperature": 0.1,
+        "max_tokens": 128,
+        "cache_prompt": True,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "timings_per_token": True,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "dialogue_actions",
+                "strict": True,
+                "schema": ACTION_SCHEMA,
+            },
+        },
+    }
 
-    timings = res.get("timings", {})
-    raw_content = res["choices"][0]["message"]["content"]
-    parsed = json.loads(raw_content)
+    req = urllib.request.Request(
+        f"{BASE_URL}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
 
     print(f"Input (Line {cursor_line}): {residual!r}")
+    print("Live Reply: ", end="", flush=True)
+
+    extractor = ReplyStreamExtractor()
+    raw_chunks: list[str] = []
+    timings: dict = {}
+    finish_reason: str | None = None
+
+    t0 = time.perf_counter()
+    ttft_ms: float | None = None
+    first_reply_ms: float | None = None
+
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        while raw_line := resp.readline():
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line.startswith("data: "):
+                continue
+            data_str = line[6:].strip()
+            if data_str == "[DONE]":
+                break
+
+            chunk = json.loads(data_str)
+            if chunk.get("timings"):
+                timings = chunk["timings"]
+
+            choices = chunk.get("choices") or []
+            if not choices:
+                continue
+
+            if choices[0].get("finish_reason"):
+                finish_reason = choices[0]["finish_reason"]
+
+            delta = choices[0].get("delta", {}).get("content") or ""
+            if not delta:
+                continue
+
+            if ttft_ms is None:
+                ttft_ms = (time.perf_counter() - t0) * 1000
+            raw_chunks.append(delta)
+
+            live_text = extractor.feed(delta)
+            if live_text:
+                if first_reply_ms is None:
+                    first_reply_ms = (time.perf_counter() - t0) * 1000
+                print(live_text, end="", flush=True)
+                # print(raw_line)
+
+    wall_ms = (time.perf_counter() - t0) * 1000
+    if not extractor.printed_any:
+        print("(silent action)", end="")
+    print()
+
+    gen_ms = timings.get("predicted_ms", 0.0)
+    gen_n = timings.get("predicted_n", 0)
+    tps = timings.get("predicted_per_second") or (gen_n / (gen_ms / 1000) if gen_ms > 0 else 0.0)
+
     print(
-        f"KV Telemetry   | cached={timings.get('cache_n', 0)} tok | "
-        f"new_prompt={timings.get('prompt_n', 0)} tok | "
-        f"prompt_ms={timings.get('prompt_ms', 0):.1f}ms | "
-        f"gen_ms={timings.get('predicted_ms', 0):.1f}ms | wall={elapsed_ms:.1f}ms"
+        f"Telemetry  | TTFT={ttft_ms or 0:.0f}ms | first_reply={first_reply_ms or 0:.0f}ms | "
+        f"cached={timings.get('cache_n', 0)} tok | new={timings.get('prompt_n', 0)} tok | "
+        f"gen={gen_n} tok ({gen_ms:.0f}ms @ {tps:.1f} tok/s) | finish={finish_reason} | wall={wall_ms:.0f}ms"
     )
-    print(json.dumps(parsed, indent=2))
-    print("-" * 60)
+
+    raw_output = "".join(raw_chunks)
+    try:
+        parsed = json.loads(raw_output)
+        print("Actions    |", json.dumps(parsed["actions"]))
+    except json.JSONDecodeError as e:
+        print(f"JSONDecodeError ({e}) | RAW OUTPUT: {raw_output}")
+    print("-" * 72)
 
 
 def run_test_suite() -> None:
@@ -186,13 +270,12 @@ def run_test_suite() -> None:
         (6, "And silver frost", "wait what is a bastion and also give me a hint for line seven"),
     ]
     for line, matched, residual in cases:
-        send_residual(line, matched, residual)
+        send_residual_stream(line, matched, residual)
 
 
 def run_interactive() -> None:
     cursor_line = 1
-    print("Interactive mode. Type unmatched speech residuals.")
-    print("Commands: /line <1-8> to move cursor | /quit to exit\n")
+    print("Interactive streaming mode. Commands: /line <1-8> | /quit\n")
     while True:
         try:
             text = input(f"[Line {cursor_line}] > ").strip()
@@ -208,7 +291,7 @@ def run_interactive() -> None:
             except ValueError:
                 print("Usage: /line <1-8>\n")
             continue
-        send_residual(cursor_line, "(simulated cursor)", text)
+        send_residual_stream(cursor_line, "(simulated cursor)", text)
 
 
 if __name__ == "__main__":

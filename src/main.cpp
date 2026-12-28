@@ -1,6 +1,6 @@
 #include "global_state.hpp"
 #include "asr.hpp"
-#include "dialogue.hpp"
+#include "dialogue/dialogue.hpp"
 #include "matching/matching.hpp"
 #include "session.hpp"
 
@@ -18,16 +18,16 @@ int main() {
         const std::string model_dir = "/models/sherpa-onnx-streaming-zipformer-en-2023-06-26";
 
         asr::AsrService asr_service(model_dir);
-        dialogue::DialogueManager dialogue_manager(
-            "Hello! Your session is active and ready.");
+        dialogue::DialogueManager dialogue_manager;
         matching::MatchingService matching_service;
         session::Session ws_session("0.0.0.0", 8080);
 
         std::atomic<bool> session_active{false};
 
-        session::Session::Handlers handlers;
+        session::Session::Handlers session_handlers;
+        dialogue::DialogueManager::Handlers dialogue_handlers;
 
-        handlers.onConnect = [&]() {
+        session_handlers.onConnect = [&]() {
             std::vector<std::string> words = GlobalState::instance().getPassage().words;
             std::vector<PhoneticKey> keys = matching_service.get_phonetic_keys(words);
 
@@ -38,7 +38,7 @@ int main() {
                       << " target words loaded)." << std::endl;
         };
 
-        handlers.onDisconnect = [&]() {
+        session_handlers.onDisconnect = [&]() {
             session_active.store(false);
             if (asr_service.isActive()) {
                 asr_service.stop();
@@ -46,7 +46,7 @@ int main() {
             std::cout << "[Main] Client disconnected; session cleaned up." << std::endl;
         };
 
-        handlers.onStartSession = [&]() -> bool {
+        session_handlers.onStartSession = [&]() -> bool {
             // Load ASR model on start_session and prepare to intercept audio chunks
             bool ready = asr_service.start();
             session_active.store(true);
@@ -55,7 +55,7 @@ int main() {
             return ready;
         };
 
-        handlers.onStopSession = [&]() {
+        session_handlers.onStopSession = [&]() {
             session_active.store(false);
             auto final_res = asr_service.stop();
             if (final_res.has_transcript) {
@@ -65,14 +65,14 @@ int main() {
             std::cout << "[Main] Session stopped." << std::endl;
         };
 
-        handlers.onReset = [&]() {
+        session_handlers.onReset = [&]() {
             if (asr_service.isActive()) {
                 asr_service.reset();
             }
             std::cout << "[Main] Session and GlobalState reset." << std::endl;
         };
 
-        handlers.onAudio = [&](const void* data, std::size_t bytes) {
+        session_handlers.onAudio = [&](const void* data, std::size_t bytes) {
             if (!session_active.load() || !asr_service.isActive()) {
                 return;
             }
@@ -83,16 +83,30 @@ int main() {
             }
         };
 
-        handlers.onPrompt = [&](const std::vector<std::string>& words, bool is_settled) {
+        session_handlers.onPrompt = [&](const std::vector<std::string>& words, bool is_settled) {
             matching_service.find_matches(words, is_settled);
         };
 
-        handlers.onQuestion = [&](const std::string& question) {
-            dialogue_manager.handleQuestion(question);
+        // session_handlers.onQuestion = [&](const std::string& question) {
+        //     dialogue_manager.handleQuestion(question);
+        // };
+
+        ws_session.setHandlers(std::move(session_handlers));
+        ws_session.run();
+
+
+        dialogue_handlers.onResponseStream = [&]() {
+            std::cout << "[Main] Dialogue stream." << std::endl;
+            // stream directly with session
         };
 
-        ws_session.setHandlers(std::move(handlers));
-        ws_session.run();
+        dialogue_handlers.onResponseComplete = [&]() {
+            std::cout << "[Main] Response complete." << std::endl;
+            // update state => update session
+        };
+
+        dialogue_manager.setHandlers(std::move(dialogue_handlers));
+        // dialogue_manager.run();
     } catch (const std::exception& e) {
         std::cerr << "Fatal: " << e.what() << std::endl;
         return 1;
