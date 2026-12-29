@@ -1,20 +1,77 @@
 #include "global_state.hpp"
-#include "json_util.hpp"
 #include "asr.hpp"
 #include "dialogue/dialogue.hpp"
 #include "matching/matching.hpp"
 #include "session.hpp"
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <atomic>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 #include <functional>
 #include <string_view>
+#include <boost/algorithm/string/join.hpp>
+#include <thread>
+#include <chrono>
 
 using PhoneticKey = GlobalState::PhoneticKey;
 using SegmentTarget = GlobalState::SegmentTarget;
+
+namespace {
+
+std::string buildNextText(const GlobalState::Data& state) {
+    const auto& words = state.passage.words;
+    const auto& spacing = state.passage.spacing;
+    const std::size_t start = static_cast<std::size_t>(
+        std::clamp(state.cursorA, 0, static_cast<int>(words.size())));
+    const bool has_spacing = spacing.size() == words.size();
+
+    std::string out;
+    for (std::size_t i = start; i < words.size(); ++i) {
+        std::cout << "Adding word: " << words[i] << std::endl;
+        out += std::string(words[i]);
+        if (has_spacing) {
+            out += spacing[i];
+        } else if (i + 1 < words.size()) {
+            out += ' ';
+        }
+    }
+    return out;
+}
+
+std::string extractTrailingRedWords(const GlobalState::Segment& prompt) {
+    const auto& words = prompt.words;
+    const auto& matches = prompt.matches;
+    if (words.empty() || matches.size() != words.size()) {
+        return {};
+    }
+
+    const std::size_t end = words.size();
+    std::size_t start = end;
+    while (start > 0 && matches[start - 1] == 'I') {
+        --start;
+    }
+    if (start == end) {
+        return {};
+    }
+
+    std::string out;
+    for (std::size_t i = start; i < end; ++i) {
+        if (i > start) {
+            out += ' ';
+        }
+        out += words[i];
+    }
+    return out;
+}
+
+} // namespace
 
 
 int main() {
@@ -22,26 +79,42 @@ int main() {
         const std::string model_dir = "/models/sherpa-onnx-streaming-zipformer-en-2023-06-26";
 
         asr::AsrService asr_service(model_dir);
-        dialogue::DialogueManager dialogue_manager;
+        std::mutex dialogue_manager_mutex;
+        std::shared_ptr<dialogue::DialogueManager> dialogue_manager;
         matching::MatchingService matching_service;
         session::Session ws_session("0.0.0.0", 8080);
 
         std::atomic<bool> session_active{false};
         std::atomic<bool> dialogue_busy{false};
+        std::atomic<bool> dialogue_warmed{false};
         std::jthread dialogue_thread;
 
         session::Session::Handlers session_handlers;
         dialogue::DialogueManager::Handlers dialogue_handlers;
 
+        // Dialogue handlers (assigned before ws_session.run() so onConnect copies them)
+        dialogue_handlers.onResponseStream = [&](const std::string_view delta) {
+            ws_session.send(delta);
+        };
+
         // Session handlers
         session_handlers.onConnect = [&]() {
-            std::vector<std::string> words = GlobalState::instance().getPassage().words;
-            std::vector<PhoneticKey> keys = matching_service.get_phonetic_keys(words);
+            const auto passage = GlobalState::instance().getPassage();
+            std::vector<PhoneticKey> keys = matching_service.get_phonetic_keys(passage.words);
 
             GlobalState::instance().setSegmentPhoneticKeys(SegmentTarget::Passage, keys);
 
+            auto dm = std::make_shared<dialogue::DialogueManager>(
+                "host.docker.internal:8081", passage.text);
+            dm->setHandlers(dialogue_handlers);
+            {
+                std::lock_guard<std::mutex> lock(dialogue_manager_mutex);
+                dialogue_manager = std::move(dm);
+                dialogue_warmed.store(false);
+            }
+
             std::cout << "[Main] Client initialized GlobalState ("
-                      << GlobalState::instance().getPassage().words.size()
+                      << passage.words.size()
                       << " target words loaded)." << std::endl;
         };
 
@@ -90,47 +163,85 @@ int main() {
             }
         };
 
-        session_handlers.onPrompt = [&](const std::vector<std::string>& words, bool is_settled) {
-            matching_service.find_matches(words, is_settled);
-        };
-
-        session_handlers.onQuestion = [&](const std::string& question) {
+        auto dispatchDialogueQuestion = [&](const std::string& question) {
+            if (question.empty()) {
+                return;
+            }
             if (dialogue_busy.exchange(true)) {
                 ws_session.sendJson(R"({"type":"error","message":"Dialogue is still streaming a response."})");
                 return;
             }
+
+            std::shared_ptr<dialogue::DialogueManager> dm;
+            {
+                std::lock_guard<std::mutex> lock(dialogue_manager_mutex);
+                dm = dialogue_manager;
+            }
+            if (!dm) {
+                ws_session.sendJson(R"({"type":"error","message":"No passage loaded for DialogueManager yet."})");
+                ws_session.sendJson(R"({"type":"dialogue_done"})");
+                dialogue_busy.store(false);
+                return;
+            }
+
+            const std::string next_text = buildNextText(GlobalState::instance().snapshot());
+            std::cout << "[Main] Dialogue question: " << question << std::endl;
+            std::cout << "[Main] Next text: " << next_text << std::endl;
+
+            ws_session.sendJson(nlohmann::json{
+                {"type", "dialogue_start"},
+                {"prompt", question}
+            }.dump());
+
             if (dialogue_thread.joinable()) {
                 dialogue_thread.join();
             }
-            dialogue_thread = std::jthread([&dialogue_manager, &ws_session, &dialogue_busy, question]() {
+            dialogue_thread = std::jthread([dm, &ws_session, &dialogue_busy, &dialogue_warmed, next_text, question]() {
                 try {
-                    dialogue_manager.wait_for_server();
-                    dialogue_manager.warm_prefix_cache();
-                    dialogue_manager.stream_response(2, "While sable tide-lines", question);
+                    if (!dialogue_warmed.load()) {
+                        dm->wait_for_server();
+                        dm->warm_prefix_cache();
+                        dialogue_warmed.store(true);
+                    }
+                    dm->stream_response(next_text, question);
                 } catch (const std::exception& e) {
+                    dialogue_warmed.store(false);
                     std::cerr << "[Main] Dialogue error: " << e.what() << std::endl;
-                    ws_session.sendJson(R"({"type":"error","message":)" + json::quote(e.what()) + "}");
+                    ws_session.sendJson(nlohmann::json{
+                        {"type", "error"},
+                        {"message", e.what()}
+                    }.dump());
                 }
                 ws_session.sendJson(R"({"type":"dialogue_done"})");
                 dialogue_busy.store(false);
             });
         };
 
-        ws_session.setHandlers(std::move(session_handlers));
-
-        // Dialogue handlers
-        dialogue_handlers.onResponseStream = [&](const std::string_view delta) {
-            std::cout << "Raw:" << delta << std::endl;
-
-            ws_session.send(delta);
+        session_handlers.onQuestion = [&](const std::string& question) {
+            dispatchDialogueQuestion(question);
         };
-            // std::cout << "[Main] Dialogue stream." << std::endl;
-            // stream directly with session
-        // dialogue_handlers.onResponseComplete = [&]() {
-        //     std::cout << "[Main] Response complete." << std::endl;
-        //     // update state => update session
-        // };
-        dialogue_manager.setHandlers(std::move(dialogue_handlers));
+
+        session_handlers.onPrompt = [&](const std::vector<std::string>& words, bool is_settled) {
+            matching_service.find_matches(words, is_settled);
+
+            if (!is_settled) {
+                return;
+            }
+
+            const auto snapshot = GlobalState::instance().snapshot();
+            if (snapshot.prompts.empty()) {
+                return;
+            }
+
+            const std::string trailing_red = extractTrailingRedWords(snapshot.prompts.back());
+            if (!trailing_red.empty()) {
+                std::cout << "[Main] Routing trailing red prompt words to dialogue: "
+                          << trailing_red << std::endl;
+                dispatchDialogueQuestion(trailing_red);
+            }
+        };
+
+        ws_session.setHandlers(std::move(session_handlers));
 
         ws_session.run(); // Must run last after dialogue handlers are set
 

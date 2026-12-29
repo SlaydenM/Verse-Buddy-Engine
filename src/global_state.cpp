@@ -8,6 +8,18 @@
 
 namespace {
 
+std::string quoteJson(const std::string& val) {
+    return nlohmann::json(val).dump();
+}
+
+std::string getStringOrEmpty(const nlohmann::json& obj, const char* key) {
+    auto it = obj.find(key);
+    if (it != obj.end() && it->is_string()) {
+        return it->get<std::string>();
+    }
+    return {};
+}
+
 std::string serializeFloat(float val) {
     if (!std::isfinite(val)) {
         return "null";
@@ -21,7 +33,7 @@ std::string serializeStringVec(const std::vector<std::string>& vec) {
     std::string out = "[";
     for (std::size_t i = 0; i < vec.size(); ++i) {
         if (i > 0) out += ',';
-        out += json::quote(vec[i]);
+        out += quoteJson(vec[i]);
     }
     out += ']';
     return out;
@@ -41,7 +53,7 @@ std::string serializeCharVec(const std::vector<char>& vec) {
     std::string out = "[";
     for (std::size_t i = 0; i < vec.size(); ++i) {
         if (i > 0) out += ',';
-        out += json::quote(std::string(1, vec[i]));
+        out += quoteJson(std::string(1, vec[i]));
     }
     out += ']';
     return out;
@@ -61,16 +73,16 @@ std::string serializePhoneticKeys(const std::vector<GlobalState::PhoneticKey>& v
     std::string out = "[";
     for (std::size_t i = 0; i < vec.size(); ++i) {
         if (i > 0) out += ',';
-        out += R"({"word":)" + json::quote(vec[i].word) +
-               R"(,"primary":)" + json::quote(vec[i].primary) +
-               R"(,"secondary":)" + json::quote(vec[i].secondary) + "}";
+        out += R"({"word":)" + quoteJson(vec[i].word) +
+               R"(,"primary":)" + quoteJson(vec[i].primary) +
+               R"(,"secondary":)" + quoteJson(vec[i].secondary) + "}";
     }
     out += ']';
     return out;
 }
 
 std::string serializeSegment(const GlobalState::Segment& seg) {
-    return std::string(R"({"text":)") + json::quote(seg.text) +
+    return std::string(R"({"text":)") + quoteJson(seg.text) +
            R"(,"words":)" + serializeStringVec(seg.words) +
            R"(,"spacing":)" + serializeStringVec(seg.spacing) +
            R"(,"matches":)" + serializeCharVec(seg.matches) +
@@ -95,66 +107,67 @@ std::string serializeDialogueResponses(const std::vector<GlobalState::DialogueRe
     std::string out = "[";
     for (std::size_t i = 0; i < vec.size(); ++i) {
         if (i > 0) out += ',';
-        out += R"({"prompt":)" + json::quote(vec[i].prompt) +
-               R"(,"response":)" + json::quote(vec[i].response) +
-               R"(,"timestamp":)" + json::quote(vec[i].timestamp) + "}";
+        out += R"({"prompt":)" + quoteJson(vec[i].prompt) +
+               R"(,"response":)" + quoteJson(vec[i].response) +
+               R"(,"timestamp":)" + quoteJson(vec[i].timestamp) + "}";
     }
     out += ']';
     return out;
 }
 
-GlobalState::Segment parseSegment(const json::Value& segObj) {
+GlobalState::Segment parseSegment(const nlohmann::json& segObj) {
     GlobalState::Segment seg;
-    if (!segObj.isObject()) {
+    if (!segObj.is_object()) {
         return seg;
     }
 
-    if (segObj.contains("text") && segObj.at("text").isString()) {
-        seg.text = segObj.at("text").asString();
+    if (segObj.contains("text") && segObj.at("text").is_string()) {
+        seg.text = segObj.at("text").get<std::string>();
     }
-    if (segObj.contains("words") && segObj.at("words").isArray()) {
-        for (const auto& item : segObj.at("words").asArray()) {
-            if (item.isString()) seg.words.push_back(item.asString());
+    if (segObj.contains("words") && segObj.at("words").is_array()) {
+        for (const auto& item : segObj.at("words")) {
+            if (item.is_string()) seg.words.push_back(item.get<std::string>());
         }
     }
-    if (segObj.contains("spacing") && segObj.at("spacing").isArray()) {
-        for (const auto& item : segObj.at("spacing").asArray()) {
-            if (item.isString()) seg.spacing.push_back(item.asString());
+    if (segObj.contains("spacing") && segObj.at("spacing").is_array()) {
+        for (const auto& item : segObj.at("spacing")) {
+            if (item.is_string()) seg.spacing.push_back(item.get<std::string>());
         }
     }
-    if (segObj.contains("matches") && segObj.at("matches").isArray()) {
-        for (const auto& item : segObj.at("matches").asArray()) {
-            if (item.isString() && !item.asString().empty()) {
-                seg.matches.push_back(item.asString()[0]);
-            } else if (item.isNumber()) {
-                seg.matches.push_back(static_cast<char>(item.asInt()));
+    if (segObj.contains("matches") && segObj.at("matches").is_array()) {
+        for (const auto& item : segObj.at("matches")) {
+            if (item.is_string()) {
+                const auto s = item.get<std::string>();
+                if (!s.empty()) seg.matches.push_back(s[0]);
+            } else if (item.is_number()) {
+                seg.matches.push_back(static_cast<char>(item.get<int>()));
             }
         }
     }
-    if (segObj.contains("order") && segObj.at("order").isArray()) {
-        for (const auto& item : segObj.at("order").asArray()) {
-            if (item.isBool()) seg.order.push_back(item.asBool());
+    if (segObj.contains("order") && segObj.at("order").is_array()) {
+        for (const auto& item : segObj.at("order")) {
+            if (item.is_boolean()) seg.order.push_back(item.get<bool>());
         }
     }
-    if (segObj.contains("phoneticKeys") && segObj.at("phoneticKeys").isArray()) {
-        for (const auto& item : segObj.at("phoneticKeys").asArray()) {
-            if (item.isObject()) {
+    if (segObj.contains("phoneticKeys") && segObj.at("phoneticKeys").is_array()) {
+        for (const auto& item : segObj.at("phoneticKeys")) {
+            if (item.is_object()) {
                 GlobalState::PhoneticKey pk;
-                pk.word = item.at("word").asString();
-                pk.primary = item.at("primary").asString();
-                pk.secondary = item.at("secondary").asString();
+                pk.word = getStringOrEmpty(item, "word");
+                pk.primary = getStringOrEmpty(item, "primary");
+                pk.secondary = getStringOrEmpty(item, "secondary");
                 seg.phoneticKeys.push_back(std::move(pk));
             }
         }
     }
-    if (segObj.contains("start_idx") && segObj.at("start_idx").isNumber()) {
-        seg.start_idx = segObj.at("start_idx").asInt();
+    if (segObj.contains("start_idx") && segObj.at("start_idx").is_number()) {
+        seg.start_idx = segObj.at("start_idx").get<int>();
     }
-    if (segObj.contains("end_idx") && segObj.at("end_idx").isNumber()) {
-        seg.end_idx = segObj.at("end_idx").asInt();
+    if (segObj.contains("end_idx") && segObj.at("end_idx").is_number()) {
+        seg.end_idx = segObj.at("end_idx").get<int>();
     }
-    if (segObj.contains("is_settled") && segObj.at("is_settled").isBool()) {
-        seg.is_settled = segObj.at("is_settled").asBool();
+    if (segObj.contains("is_settled") && segObj.at("is_settled").is_boolean()) {
+        seg.is_settled = segObj.at("is_settled").get<bool>();
     }
 
     return seg;
@@ -426,51 +439,51 @@ void GlobalState::setHistoricalContext(std::string value) {
 
 // --- Lifecycle & JSON Serialization ---
 
-void GlobalState::loadFromJson(const json::Value& stateObj, bool notify) {
-    if (!stateObj.isObject()) {
+void GlobalState::loadFromJson(const nlohmann::json& stateObj, bool notify) {
+    if (!stateObj.is_object()) {
         return;
     }
 
     Data next;
 
-    if (stateObj.contains("passage") && stateObj.at("passage").isObject()) {
+    if (stateObj.contains("passage") && stateObj.at("passage").is_object()) {
         next.passage = parseSegment(stateObj.at("passage"));
     }
-    if (stateObj.contains("prompts") && stateObj.at("prompts").isArray()) {
-        for (const auto& item : stateObj.at("prompts").asArray()) {
-            if (item.isObject()) {
+    if (stateObj.contains("prompts") && stateObj.at("prompts").is_array()) {
+        for (const auto& item : stateObj.at("prompts")) {
+            if (item.is_object()) {
                 next.prompts.push_back(parseSegment(item));
             }
         }
         enforcePromptLimit(next);
     }
-    if (stateObj.contains("cursorA") && stateObj.at("cursorA").isNumber()) {
-        next.cursorA = stateObj.at("cursorA").asInt();
+    if (stateObj.contains("cursorA") && stateObj.at("cursorA").is_number()) {
+        next.cursorA = stateObj.at("cursorA").get<int>();
     }
-    if (stateObj.contains("cursorB") && stateObj.at("cursorB").isNumber()) {
-        next.cursorB = stateObj.at("cursorB").asInt();
+    if (stateObj.contains("cursorB") && stateObj.at("cursorB").is_number()) {
+        next.cursorB = stateObj.at("cursorB").get<int>();
     }
-    if (stateObj.contains("dialogueResponses") && stateObj.at("dialogueResponses").isArray()) {
-        for (const auto& item : stateObj.at("dialogueResponses").asArray()) {
-            if (item.isObject()) {
+    if (stateObj.contains("dialogueResponses") && stateObj.at("dialogueResponses").is_array()) {
+        for (const auto& item : stateObj.at("dialogueResponses")) {
+            if (item.is_object()) {
                 DialogueResponse dr;
-                dr.prompt = item.at("prompt").asString();
-                dr.response = item.at("response").asString();
-                dr.timestamp = item.at("timestamp").asString();
+                dr.prompt = getStringOrEmpty(item, "prompt");
+                dr.response = getStringOrEmpty(item, "response");
+                dr.timestamp = getStringOrEmpty(item, "timestamp");
                 next.dialogueResponses.push_back(std::move(dr));
             }
         }
     }
-    if (stateObj.contains("challengeScores") && stateObj.at("challengeScores").isArray()) {
-        for (const auto& item : stateObj.at("challengeScores").asArray()) {
-            if (item.isNumber()) next.challengeScores.push_back(item.asFloat());
+    if (stateObj.contains("challengeScores") && stateObj.at("challengeScores").is_array()) {
+        for (const auto& item : stateObj.at("challengeScores")) {
+            if (item.is_number()) next.challengeScores.push_back(item.get<float>());
         }
     }
-    if (stateObj.contains("mastery") && stateObj.at("mastery").isNumber()) {
-        next.mastery = stateObj.at("mastery").asFloat();
+    if (stateObj.contains("mastery") && stateObj.at("mastery").is_number()) {
+        next.mastery = stateObj.at("mastery").get<float>();
     }
-    if (stateObj.contains("historicalContext") && stateObj.at("historicalContext").isString()) {
-        next.historicalContext = stateObj.at("historicalContext").asString();
+    if (stateObj.contains("historicalContext") && stateObj.at("historicalContext").is_string()) {
+        next.historicalContext = stateObj.at("historicalContext").get<std::string>();
     }
 
     Data curr;
@@ -519,7 +532,7 @@ std::string GlobalState::serializeDiffJson(const Data& prev, const Data& curr) {
         fields.push_back(R"("mastery":)" + serializeFloat(curr.mastery));
     }
     if (prev.historicalContext != curr.historicalContext) {
-        fields.push_back(R"("historicalContext":)" + json::quote(curr.historicalContext));
+        fields.push_back(R"("historicalContext":)" + quoteJson(curr.historicalContext));
     }
 
     if (fields.empty()) {
@@ -544,7 +557,7 @@ std::string GlobalState::serializeFullJson(const Data& data) {
            R"(,"dialogueResponses":)" + serializeDialogueResponses(data.dialogueResponses) +
            R"(,"challengeScores":)" + serializeFloatVec(data.challengeScores) +
            R"(,"mastery":)" + serializeFloat(data.mastery) +
-           R"(,"historicalContext":)" + json::quote(data.historicalContext) +
+           R"(,"historicalContext":)" + quoteJson(data.historicalContext) +
            "}}";
 }
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "json_util.hpp"
+#include <nlohmann/json.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -155,7 +155,7 @@ public:
     // --- Lifecycle & JSON Serialization ---
 
     // Loads full state sent from frontend on 'connect' (notify=false avoids echoing it back)
-    void loadFromJson(const json::Value& stateObj, bool notify = false);
+    void loadFromJson(const nlohmann::json& stateObj, bool notify = false);
 
     // Resets all fields to defaults and notifies listeners of any changed fields
     void reset();

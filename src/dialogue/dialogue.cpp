@@ -132,42 +132,44 @@ Line 8: To guard the luminous beacon left alone.)";
 
 std::string DialogueManager::build_system_prompt(const std::string passage) {
     return
-        "You are the Dialogue Manager for a live verbatim recitation tutor.\n"
-        "A deterministic aligner handles exact word matching. You ONLY receive unmatched speech residuals and cursor state.\n\n"
-        "Return compact single-line json with an \"actions\" array containing ONLY \"type\" and \"reply\". Multiple actions may co-occur.\n\n"
-        "Action rules:\n"
-        // "- ignore: Fillers or self-talk (\"umm\", \"oh shoot\", \"wait\", \"let me think\"). Set reply=\"\".\n"
-        "- answer_question: 1 short sentence under 20 words answering from the passage, ending with a quick prompt to recite that line.\n"
-        "- give_hint: 1 short imagery or rhythm cue under 15 words. Never reveal the full line.\n"
-        // "- meta_command: Navigation requests (skip, jump, restart, pause). Set reply=\"\".\n\n"
-        "PASSAGE:\n" +
-        passage + "\n";
+        "You are a concise verbatim memorization tutor.\n"
+        "Each user message is JSON with:\n"
+        "- \"next_word\": the exact next word the user has not recited yet.\n"
+        "- \"next_text\": the remaining unrecited passage starting from next_word.\n"
+        "- \"question\": what the user just asked.\n\n"
+        "Choose EXACTLY ONE action and respond with JSON {\"type\": ..., \"reply\": ...}.\n\n"
+        "Rules:\n"
+        "1. next_word — Use when the user asks for the next word (e.g., \"what's next?\", \"next word\", \"give me the word\", \"I'm blanking, tell me\").\n"
+        "   - Set reply to ONLY the single exact value of \"next_word\". No punctuation, no extra words, no explanation.\n"
+        "2. give_hint — Use when the user asks for a hint/clue/nudge without wanting the word revealed.\n"
+        "   - Give 1 short imagery, meaning, or rhythm clue (under 15 words).\n"
+        "   - NEVER include \"next_word\" or any unrecited line verbatim.\n"
+        "3. answer_question — Use for any question about meaning, vocabulary, context, or content of the passage.\n"
+        "   - Answer in 1 short sentence (under 20 words) grounded in the passage.\n\n"
+        "Examples (using a fictional passage: \"The red fox leaps across the stream.\"):\n"
+        "Input: {\"next_word\":\"leaps\",\"next_text\":\"leaps across the stream.\",\"question\":\"what's the next word?\"}\n"
+        "Output: {\"type\":\"next_word\",\"reply\":\"leaps\"}\n"
+        "Input: {\"next_word\":\"leaps\",\"next_text\":\"leaps across the stream.\",\"question\":\"give me a hint\"}\n"
+        "Output: {\"type\":\"give_hint\",\"reply\":\"Think of an energetic jump over the water.\"}\n"
+        "Input: {\"next_word\":\"leaps\",\"next_text\":\"leaps across the stream.\",\"question\":\"what color is the fox?\"}\n"
+        "Output: {\"type\":\"answer_question\",\"reply\":\"The fox is red in the passage.\"}\n\n"
+        "PASSAGE:\n" + passage + "\n";
 }
 
 nlohmann::json DialogueManager::action_schema() {
     return {
         {"type", "object"},
         {"properties", {
-            {"actions", {
-                {"type", "array"},
-                {"items", {
-                    {"type", "object"},
-                    {"properties", {
-                        {"type", {
-                            {"type", "string"},
-                            {"enum", {"ignore", "answer_question", "give_hint", "meta_command"}}
-                        }},
-                        {"reply", {
-                            {"type", "string"},
-                            {"maxLength", 160}
-                        }}
-                    }},
-                    {"required", {"type", "reply"}},
-                    {"additionalProperties", false}
-                }}
+            {"type", {
+                {"type", "string"},
+                {"enum", {"answer_question", "give_hint", "next_word"}}
+            }},
+            {"reply", {
+                {"type", "string"},
+                {"maxLength", 160}
             }}
         }},
-        {"required", {"actions"}},
+        {"required", {"type", "reply"}},
         {"additionalProperties", false}
     };
 }
@@ -329,14 +331,24 @@ void DialogueManager::warm_prefix_cache() const {
 }
 
 nlohmann::json DialogueManager::stream_response(
-    int cursor_line,
-    const std::string last_matched,
-    const std::string residual,
+    const std::string& next_text,
+    const std::string& question,
     const TokenCallback& on_token) const {
+    std::string next_word;
+    {
+        std::istringstream iss(next_text);
+        iss >> next_word;
+        while (!next_word.empty() &&
+               !std::isalnum(static_cast<unsigned char>(next_word.back())) &&
+               next_word.back() != '\'') {
+            next_word.pop_back();
+        }
+    }
+
     const nlohmann::json user_obj = {
-        {"cursor_line", cursor_line},
-        {"last_matched_words", last_matched},
-        {"unmatched_residual", residual}
+        {"next_word", next_word},
+        {"next_text", next_text},
+        {"question", question}
     };
 
     const nlohmann::json payload = {
@@ -361,7 +373,7 @@ nlohmann::json DialogueManager::stream_response(
         }}
     };
 
-    std::cout << "Input (Line " << cursor_line << "): \"" << residual << "\"\n";
+    std::cout << "Input (next_text=\"" << next_text << "\"): \"" << question << "\"\n";
     if (!on_token) {
         std::cout << "Live Reply: " << std::flush;
     }
@@ -421,6 +433,10 @@ nlohmann::json DialogueManager::stream_response(
                 has_first_reply = true;
             }
             if (this->handlers_.onResponseStream) { //this->handlers_.onResponseStream
+                
+
+            // std::cout << "[Dialogue] passage: " << this->passage_ << std::endl;
+            // std::cout << "[Dialogue] next text: " << user_obj.at("next_text") << std::endl;
                 this->handlers_.onResponseStream(live_text);
             } else {
                 std::cout << live_text << std::flush;
@@ -429,6 +445,7 @@ nlohmann::json DialogueManager::stream_response(
     });
 
     // Telemetry
+    ///*
     const double wall_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 
@@ -456,79 +473,86 @@ nlohmann::json DialogueManager::stream_response(
               << " | finish=" << finish_reason
               << " | wall=" << std::setprecision(0) << wall_ms << "ms\n";
 
-    nlohmann::json actions = nlohmann::json::array();
+    nlohmann::json result = nlohmann::json::object();
     try {
         const nlohmann::json parsed = nlohmann::json::parse(raw_output);
+        result = parsed;
         std::cout << "Parsed: " << parsed.dump() << '\n';
-        actions = parsed.value("actions", nlohmann::json::array());
-        std::cout << "Actions    | " << actions.dump() << '\n';
-
-        if (parsed.contains("actions") && !parsed["actions"].empty() &&
-            parsed["actions"][0].contains("reply")) {
-            std::string reply = parsed["actions"][0]["reply"].get<std::string>();
+        if (parsed.is_object()) {
+            const std::string action_type = parsed.value("type", "");
+            const std::string reply = parsed.value("reply", "");
+            std::cout << "Action     | " << action_type << '\n';
             std::cout << "Reply      | " << reply << '\n';
-
-            // this->handlers_.onResponseComplete(reply);
+            // if (this->handlers_.onResponseComplete) this->handlers_.onResponseComplete(reply);
         }
     } catch (const nlohmann::json::parse_error& e) {
         std::cout << "JSONDecodeError (" << e.what() << ") | RAW OUTPUT: " << raw_output << '\n';
     }
 
     std::cout << std::string(72, '-') << '\n';
-    return actions;
+    return result;
+    //*/
+    // return {};
 }
 
-void DialogueManager::run_test_suite() const {
-    struct TestCase {
-        int line;
-        std::string last_matched;
-        std::string residual;
-    };
+// void DialogueManager::run() const {
+//     this->wait_for_server();
+//     this->warm_prefix_cache();
 
-    const std::vector<TestCase> cases = {
-        {1, "Beneath the vesper", "umm hold on let me think"},
-        {2, "While sable tide-lines", "oh shoot wait, what does sable mean here?"},
-        {3, "An amber lantern marks", "uhh I'm completely blanking, give me a subtle nudge"},
-        {4, "Where quiet currents", "actually let's skip ahead to stanza two"},
-        {6, "And silver frost", "wait what is a bastion and also give me a hint for line seven"}
-    };
+//     this->
+// }
 
-    for (const auto& c : cases) {
-        stream_response(c.line, c.last_matched, c.residual);
-    }
-}
+// void DialogueManager::run_test_suite() const {
+//     struct TestCase {
+//         int line;
+//         std::string last_matched;
+//         std::string residual;
+//     };
 
-void DialogueManager::run_interactive() const {
-    int cursor_line = 1;
-    std::cout << "Interactive streaming mode. Commands: /line <1-8> | /quit\n\n";
+//     const std::vector<TestCase> cases = {
+//         {1, "Beneath the vesper", "umm hold on let me think"},
+//         {2, "While sable tide-lines", "oh shoot wait, what does sable mean here?"},
+//         {3, "An amber lantern marks", "uhh I'm completely blanking, give me a subtle nudge"},
+//         {4, "Where quiet currents", "actually let's skip ahead to stanza two"},
+//         {6, "And silver frost", "wait what is a bastion and also give me a hint for line seven"}
+//     };
 
-    std::string line;
-    while (true) {
-        std::cout << "[Line " << cursor_line << "] > " << std::flush;
-        if (!std::getline(std::cin, line)) {
-            std::cout << '\n';
-            break;
-        }
+//     for (const auto& c : cases) {
+//         stream_response(c.line, c.last_matched, c.residual);
+//     }
+// }
 
-        const std::string text = trim(line);
-        if (text.empty() || text == "/quit") {
-            break;
-        }
+// void DialogueManager::run_interactive() const {
+//     int cursor_line = 1;
+//     std::cout << "Interactive streaming mode. Commands: /line <1-8> | /quit\n\n";
 
-        if (text.rfind("/line ", 0) == 0) {
-            try {
-                const int parsed_line = std::stoi(trim(text.substr(6)));
-                cursor_line = std::max(1, std::min(8, parsed_line));
-                std::cout << "Cursor moved to Line " << cursor_line << ".\n\n";
-            } catch (const std::exception&) {
-                std::cout << "Usage: /line <1-8>\n\n";
-            }
-            continue;
-        }
+//     std::string line;
+//     while (true) {
+//         std::cout << "[Line " << cursor_line << "] > " << std::flush;
+//         if (!std::getline(std::cin, line)) {
+//             std::cout << '\n';
+//             break;
+//         }
 
-        stream_response(cursor_line, "(simulated cursor)", text);
-    }
-}
+//         const std::string text = trim(line);
+//         if (text.empty() || text == "/quit") {
+//             break;
+//         }
+
+//         if (text.rfind("/line ", 0) == 0) {
+//             try {
+//                 const int parsed_line = std::stoi(trim(text.substr(6)));
+//                 cursor_line = std::max(1, std::min(8, parsed_line));
+//                 std::cout << "Cursor moved to Line " << cursor_line << ".\n\n";
+//             } catch (const std::exception&) {
+//                 std::cout << "Usage: /line <1-8>\n\n";
+//             }
+//             continue;
+//         }
+
+//         stream_response(cursor_line, "(simulated cursor)", text);
+//     }
+// }
 
 // GlobalState::DialogueResponse DialogueManager::handleQuestion(const std::string prompt) {
 //     GlobalState::DialogueResponse entry;

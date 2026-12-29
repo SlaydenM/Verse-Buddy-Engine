@@ -38,13 +38,13 @@ services:
       - --jinja
       - --flash-attn
       - "on"
-      - --cache-type-k
-      - q8_0
-      - --cache-type-v
-      - q8_0
-      - --kv-unified
-      - --cache-ram
-      - "2048"
+      # - --cache-type-k
+      # - q8_0
+      # - --cache-type-v
+      # - q8_0
+      # - --kv-unified
+      # - --cache-ram
+      # - "2048"
       # - --cache-disk
       # - /cache/dialogue-manager
       - --chat-template-kwargs

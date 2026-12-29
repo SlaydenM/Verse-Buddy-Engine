@@ -1,6 +1,7 @@
 #include "session.hpp"
 #include "global_state.hpp"
-#include "json_util.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
@@ -68,8 +69,10 @@ public:
         auto self = shared_from_this();
         std::string payload(msg);
         net::post(ws_.get_executor(), [self, payload = std::move(payload)]() mutable {
-            std::cout << "Sending: " << payload << std::endl;
-            self->enqueueText(R"({"type":"dialogue_delta","delta":)" + json::quote(payload) + "}");
+            self->enqueueText(nlohmann::json{
+                {"type", "dialogue_delta"},
+                {"delta", payload}
+            }.dump());
         });
     }
 
@@ -159,26 +162,26 @@ private:
 
     // Returns false if the connection is closing
     bool handleJsonMessage(const std::string& payload) {
-        json::Value msg;
+        nlohmann::json msg;
         try {
-            msg = json::parse(payload);
+            msg = nlohmann::json::parse(payload);
         } catch (const std::exception& e) {
             std::cerr << "[Session] Invalid JSON: " << e.what() << std::endl;
             enqueueText(R"({"type":"error","message":"Invalid JSON payload"})");
             return true;
         }
 
-        if (!msg.isObject() || !msg.contains("type") || !msg.at("type").isString()) {
+        if (!msg.is_object() || !msg.contains("type") || !msg.at("type").is_string()) {
             enqueueText(R"({"type":"error","message":"Missing string 'type' field"})");
             return true;
         }
 
-        const std::string& type = msg.at("type").asString();
+        const std::string& type = msg.at("type").get_ref<const std::string&>();
         std::cout << "[Session] Received message type: " << type << std::endl;
 
         if (type == "connect") {
             // Load initial state sent from Laravel/frontend without echoing it back
-            if (msg.contains("state") && msg.at("state").isObject()) {
+            if (msg.contains("state") && msg.at("state").is_object()) {
                 GlobalState::instance().loadFromJson(msg.at("state"), /*notify=*/false);
             } else {
                 GlobalState::instance().loadFromJson(msg, /*notify=*/false);
@@ -228,16 +231,16 @@ private:
 
         if (type == "prompt") {
             std::vector<std::string> words;
-            if (msg.contains("words") && msg.at("words").isArray()) {
-                for (const auto& item : msg.at("words").asArray()) {
-                    if (item.isString()) words.push_back(item.asString());
+            if (msg.contains("words") && msg.at("words").is_array()) {
+                for (const auto& item : msg.at("words")) {
+                    if (item.is_string()) words.push_back(item.get<std::string>());
                 }
-            } else if (msg.contains("text") && msg.at("text").isString()) {
-                words = splitWhitespace(msg.at("text").asString());
-            } else if (msg.contains("prompt") && msg.at("prompt").isString()) {
-                words = splitWhitespace(msg.at("prompt").asString());
+            } else if (msg.contains("text") && msg.at("text").is_string()) {
+                words = splitWhitespace(msg.at("text").get<std::string>());
+            } else if (msg.contains("prompt") && msg.at("prompt").is_string()) {
+                words = splitWhitespace(msg.at("prompt").get<std::string>());
             }
-            bool is_settled = msg.contains("is_settled") && msg.at("is_settled").isBool() ? msg.at("is_settled").asBool() : false;
+            bool is_settled = msg.contains("is_settled") && msg.at("is_settled").is_boolean() ? msg.at("is_settled").get<bool>() : false;
 
             if (owner_.handlers_.onPrompt) {
                 owner_.handlers_.onPrompt(words, is_settled);
@@ -247,12 +250,12 @@ private:
 
         if (type == "question") {
             std::string question;
-            if (msg.contains("text") && msg.at("text").isString()) {
-                question = msg.at("text").asString();
-            } else if (msg.contains("question") && msg.at("question").isString()) {
-                question = msg.at("question").asString();
-            } else if (msg.contains("prompt") && msg.at("prompt").isString()) {
-                question = msg.at("prompt").asString();
+            if (msg.contains("text") && msg.at("text").is_string()) {
+                question = msg.at("text").get<std::string>();
+            } else if (msg.contains("question") && msg.at("question").is_string()) {
+                question = msg.at("question").get<std::string>();
+            } else if (msg.contains("prompt") && msg.at("prompt").is_string()) {
+                question = msg.at("prompt").get<std::string>();
             }
 
             if (owner_.handlers_.onQuestion) {
@@ -261,8 +264,10 @@ private:
             return true;
         }
 
-        enqueueText(R"({"type":"error","message":"Unknown message type: )" +
-                    json::escape(type) + R"("})");
+        enqueueText(nlohmann::json{
+            {"type", "error"},
+            {"message", "Unknown message type: " + type}
+        }.dump());
         return true;
     }
 

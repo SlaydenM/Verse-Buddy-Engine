@@ -36,9 +36,8 @@ public:
     void warm_prefix_cache() const;
 
     nlohmann::json stream_response(
-        int cursor_line,
-        const std::string last_matched,
-        const std::string residual,
+        const std::string& next_text,
+        const std::string& question,
         const TokenCallback& on_token = nullptr) const;
 
     void run_test_suite() const;
