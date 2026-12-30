@@ -22,7 +22,7 @@ public:
         std::function<bool()> onStartSession;
         std::function<void()> onStopSession;
         std::function<void()> onReset;
-        std::function<void(const std::vector<std::string>& words, bool is_settled)> onPrompt;
+        std::function<void(const std::vector<std::string>& words, bool is_settled)> onInput;
         std::function<void(const std::string& question)> onQuestion;
         std::function<void(const void* data, std::size_t bytes)> onAudio;
     };

@@ -29,7 +29,7 @@ std::string buildNextText(const GlobalState::Data& state) {
     const auto& words = state.passage.words;
     const auto& spacing = state.passage.spacing;
     const std::size_t start = static_cast<std::size_t>(
-        std::clamp(state.cursorA, 0, static_cast<int>(words.size())));
+        std::clamp(state.cursor_a, 0, static_cast<int>(words.size())));
     const bool has_spacing = spacing.size() == words.size();
 
     std::string out;
@@ -97,6 +97,11 @@ int main() {
             ws_session.send(delta);
         };
 
+        // Route tentative (unsettled) matches directly to WebSocket without mutating GlobalState
+        matching_service.set_tentative_callback([&ws_session](const std::string& json) {
+            ws_session.sendJson(json);
+        });
+
         // Session handlers
         session_handlers.onConnect = [&]() {
             const auto passage = GlobalState::instance().getPassage();
@@ -104,8 +109,10 @@ int main() {
 
             GlobalState::instance().setSegmentPhoneticKeys(SegmentTarget::Passage, keys);
 
+            const std::string passage_text =
+                matching::MatchingService::join_with_spacing(passage.words, passage.spacing);
             auto dm = std::make_shared<dialogue::DialogueManager>(
-                "host.docker.internal:8081", passage.text);
+                "host.docker.internal:8081", passage_text);
             dm->setHandlers(dialogue_handlers);
             {
                 std::lock_guard<std::mutex> lock(dialogue_manager_mutex);
@@ -190,7 +197,7 @@ int main() {
 
             ws_session.sendJson(nlohmann::json{
                 {"type", "dialogue_start"},
-                {"prompt", question}
+                {"question", question}
             }.dump());
 
             if (dialogue_thread.joinable()) {
@@ -221,7 +228,7 @@ int main() {
             dispatchDialogueQuestion(question);
         };
 
-        session_handlers.onPrompt = [&](const std::vector<std::string>& words, bool is_settled) {
+        session_handlers.onInput = [&](const std::vector<std::string>& words, bool is_settled) {
             matching_service.find_matches(words, is_settled);
 
             if (!is_settled) {

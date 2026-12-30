@@ -250,24 +250,26 @@ Sent automatically by `SessionService.connect()` on `ws.onopen` and by `SessionS
 - **Response:** `{"type":"ack","event":"reset"}`
 - **Note:** Currently, `quiz.tsx`'s `handleReset()` rebuilds the fresh passage state locally and calls `service.syncState()` (sending `connect`) instead of sending `{"type":"reset"}` directly.
 
-#### 6. `prompt` — Submit Typed or Pre-Tokenized Recitation Words
+#### 6. `input` — Submit Typed or Pre-Tokenized Recitation Input
+
+An **input** represents a potential series of prompts (typed or spoken). Contrasted with `type: "question"`.
 
 ```json
 {
-  "type": "prompt",
+  "type": "input",
   "words": ["in", "the", "beginning"],
   "is_settled": false
 }
 ```
 
 - **Accepted field fallbacks (checked in order):**
-  1. `"words"`: array of strings (primary format sent by `SessionService.sendPrompt()`)
+  1. `"words"`: array of strings (primary format sent by `SessionService.sendInput()`)
   2. `"text"`: string (split on whitespace by engine)
-  3. `"prompt"`: string (split on whitespace by engine)
+  3. `"input"`: string (split on whitespace by engine)
 - **`is_settled`:** boolean (optional, defaults to `false`).
-  - `false`: live/in-progress utterance; overwrites the last prompt in `GlobalState.prompts` if it is also unsettled.
-  - `true`: finalized utterance; settles into history (`GlobalState.prompts`, capped at `kMaxPrompts = 5`).
-- **Response:** No direct `ack`. Triggers `matching_service.find_matches(words, is_settled)`, which pushes a `state_update` diff containing updated `passage.matches`, `prompts`, and `cursorA`.
+  - `false`: unsettled / tentative input. `MatchingService` reads `GlobalState` (state A) **without modifying it** and emits a direct `tentative_state` message containing updated `matches` & `order`.
+  - `true`: finalized input. `MatchingService` updates `GlobalState` (state A → state B, storing prompt in `GlobalState.prompts`, capped at `kMaxPrompts = 5`), triggering an automatic `state_update` push that brings client and server back into sync.
+- **Response:** No direct `ack`. Emits `tentative_state` when `is_settled == false`, or `state_update` when `is_settled == true`.
 
 #### 7. `question` — Ask the AI Dialogue Manager
 
@@ -281,13 +283,12 @@ Sent automatically by `SessionService.connect()` on `ws.onopen` and by `SessionS
 - **Accepted field fallbacks (checked in order):**
   1. `"text"` (primary format sent by `SessionService.sendQuestion()`)
   2. `"question"`
-  3. `"prompt"`
 - **Side effects:**
   - If a dialogue stream is already running (`dialogue_busy.exchange(true)`), replies immediately with `{"type":"error","message":"Dialogue is still streaming a response."}` and returns.
   - If no `DialogueManager` exists yet (no `connect` received), emits `error` + `dialogue_done` and resets `dialogue_busy`.
-  - Atomically snapshots `GlobalState` and builds `next_text` from `passage.words[cursorA..]` (joining with `passage.spacing` when sizes match, or `' '` otherwise).
-  - Spawns a `std::jthread` capturing `dm`, `next_text`, and `question` **by value**. Calls `wait_for_server()`, `warm_prefix_cache()`, and `stream_response(next_text, question)`.
-- **Responses:** Zero or more `dialogue_delta` messages streamed live, optional `error` on failure, and always a final `dialogue_done`.
+  - Atomically snapshots `GlobalState` and builds `next_text` from `passage.words[cursor_a..]` (joining with `passage.spacing` when sizes match, or `' '` otherwise).
+  - Emits `{"type":"dialogue_start","question":"..."}` and spawns a `std::jthread` capturing `dm`, `next_text`, and `question` **by value**. Calls `wait_for_server()` and `warm_prefix_cache()` once per connection, then `stream_response(next_text, question)`.
+- **Responses:** `dialogue_start`, zero or more `dialogue_delta` messages streamed live, optional `error` on failure, and always a final `dialogue_done`.
 
 #### 8. Unknown `type`
 
@@ -347,7 +348,35 @@ Emitted automatically whenever `GlobalState` mutates via `withWriteLock`, `set*`
 
 Frontend applies changes via `globalState.applyChanges(changes, "remote")`.
 
-#### 3. `dialogue_delta` — Live Streamed Reply Chunk
+#### 3. `tentative_state` — Unsettled Matching Update (Direct, Bypasses `GlobalState`)
+
+Emitted directly by `MatchingService` when `is_settled == false`. Leaves backend `GlobalState` unchanged at state A while multiple unsettled reruns update `matches` and `order` in the client. When input settles (`is_settled == true`), `GlobalState` moves to state B and pushes a normal `state_update` to bring both sides back in sync.
+
+```json
+{
+  "type": "tentative_state",
+  "passage": { "matches": ["C", "C", " "], "order": [true, true, true] },
+  "prompt": {
+    "words": ["in", "the"],
+    "spacing": [" ", ""],
+    "matches": ["C", "C"],
+    "order": [true, true],
+    "is_settled": false,
+    "start_idx": 0,
+    "end_idx": 2
+  }
+}
+```
+
+#### 4. `dialogue_start` — Start of Dialogue Turn
+
+```json
+{ "type": "dialogue_start", "question": "What does vesper mean?" }
+```
+
+Sent before streaming begins so backend-triggered turns (e.g. trailing red `'I'` words from `onInput`) open a fresh `dialogue_responses` entry in the frontend.
+
+#### 5. `dialogue_delta` — Live Streamed Reply Chunk
 
 Emitted once per non-empty string returned by `DialogueStream::feed(delta)`.
 
@@ -382,61 +411,86 @@ Frontend calls `setError(message)`, stores it in `status.lastError`, logs it, an
 
 ### 4.5 GlobalState JSON Schema & Diff Format
 
-Mirrored between C++ `GlobalState::Data` (`src/global_state.hpp`) and TypeScript `GlobalStateData` (`resources/js/services/state.ts`):
+Backend `GlobalState` (`src/global_state.hpp`) is the primary source of truth. The frontend (`resources/js/services/state.ts`) is a minimal reflection holding only the 5 client-facing fields (the sole exception being tentative unsettled `matches` and `order`).
 
 ```ts
+// Backend-only types
 interface PhoneticKey {
   word: string;
   primary: string;   // Double Metaphone primary code
   secondary: string; // Double Metaphone secondary code
 }
 
+interface HistoricalContext {
+  book: string;
+  passage: string;
+  verses: string[];
+}
+
+interface Diagnostics {
+  mastery: number;
+  fluency: number;
+  accuracy: number;
+  proficiency: number;
+  challenge_scores: number[];
+}
+
+// Shared types (backend Segment also carries `phonetic_keys: PhoneticKey[]`)
 interface Segment {
-  text: string;
-  words: string[];             // Tokenized lowercase words (all passages/verses start with a word char; no leading punctuation)
-  spacing: string[];           // Trailing punctuation/whitespace after each word (headers stored separately in DB)
-  matches: string[];           // 1-char codes: "C" | "I" | "A" | "J" | "S" | " " (see match code semantics below)
-  order: boolean[];            // Boundary indicator between words marking ordering discrepancies (distinct from 'J')
-  phoneticKeys: PhoneticKey[]; // Populated by engine on connect / matching
+  words: string[];             // Tokenized lowercase words (no leading punctuation)
+  spacing: string[];           // Trailing punctuation/whitespace after each word
+  matches: string[];           // 1-char codes: "C" | "I" | "A" | "J" | "S" | " "
+  order: boolean[];            // Boundary indicator between words marking ordering discrepancies
+  is_settled: boolean;         // Same concept as ASR's `is_final`
   start_idx: number;           // How this segment maps into the full passage (for passage: 0)
-  end_idx: number;             // Intended: inclusive end index (for passage: length - 1; current code uses length / exclusive)
-  is_settled: boolean;         // Same concept as ASR's `is_final` (planned refactor: rename `is_final` -> `is_settled`)
+  end_idx: number;             // For passage: length - 1
 }
 
 interface DialogueResponse {
-  prompt: string;              // Intentionally named "prompt" (may be a question, command, or keyword)
+  question: string;            // Formerly `prompt`; genuine spoken/typed question or autofed e.g. "can i have a hint?"
   response: string;
   timestamp: string;
 }
 
+// Frontend GlobalStateData (exact 5 synced fields)
 interface GlobalStateData {
   passage: Segment;
-  prompts: Segment[];                  // Recitation attempts; capped at kMaxPrompts = 5 on backend
-  cursorA: number;                     // Primary (visible) cursor: after the last matched word
-  cursorB: number;                     // Secondary (hidden) cursor: before the next non-initial, non-correct word; invariant: pos(cursorA) <= pos(cursorB)
-  dialogueResponses: DialogueResponse[];
-  challengeScores: number[];           // Intended `challenge_scores`: int array counting incorrect matches per word (currently float in C++)
-  mastery: number;                     // 0-1 overall score: average of fluency, accuracy, and proficiency
-  historicalContext: string;
+  prompt: Segment;             // Singular latest prompt from backend `prompts`
+  dialogue_responses: DialogueResponse[];
+  cursor_a: number;            // Primary (visible) cursor: after the last matched word
+  cursor_b: number;            // Secondary (hidden) cursor: before the next non-initial, non-correct word
 }
+
+// Backend GlobalState::Data adds:
+//   prompts: Segment[]                 (capped at kMaxPrompts = 5; 1-to-1 with matcher prompts)
+//   historical_context: HistoricalContext
+//   verse_diagnostics: Diagnostics[]
+//   Segment.phonetic_keys: PhoneticKey[]
 ```
 
-#### Canonical Field & Terminology Definitions
+#### Canonical Terminology & Naming Definitions
 
-- **`cursorA` / `cursorB` (Dual-Cursor Design):** Because unmatched words can be hidden from the user, two cursors track progress independently with invariant `pos(cursorA) <= pos(cursorB)`:
-  - `cursorA` (primary, visible): positioned **after the last matched word** — doubles as the indicator showing where incoming matches will attach before settling.
-  - `cursorB` (hidden): positioned **before the next non-initial, non-correct word** (may be arbitrarily far ahead of `cursorA`).
-- **`prompt` (intentionally shared name):** All three uses (`GlobalState.prompts`, `DialogueResponse.prompt`, and WebSocket `type: "prompt"`) are intentionally called `prompt`. In particular, `DialogueResponse.prompt` is not limited to questions — it can hold a command or keyword as well.
+- **Prompt:** An individual contiguous grouping of words processed by the matcher, representing a concurrent stream of words within the passage (no internal jumps). A single **input** may produce multiple prompts.
+- **`GlobalState.prompts`:** Stored recitation attempts (typed or spoken) — one-to-one with matcher prompts. The frontend reflects only the latest prompt as singular `state.prompt`.
+- **Question:** `DialogueResponse.question` (formerly `prompt`). The question sent to `DialogueManager`; feeds into the AI as its input prompt. Can be a genuine spoken/typed question or autofed (e.g., `"can i have a hint?"`).
+- **Command:** **Not** stored in `DialogueResponse`. Commands are handled separately as input to the secondary action-router model (not yet implemented).
+- **Input:** A potential series of prompts — sent via WebSocket `type: "input"` (formerly `type: "prompt"`), contrasted with `type: "question"`, or produced from spoken ASR text.
+- **`cursor_a` / `cursor_b` (Dual-Cursor Design):** Because unmatched words can be hidden from the user, two cursors track progress independently with invariant `pos(cursor_a) <= pos(cursor_b)`:
+  - `cursor_a` (primary, visible): positioned **after the last matched word** — doubles as the indicator showing where incoming matches will attach before settling.
+  - `cursor_b` (hidden): positioned **before the next non-initial, non-correct word** (may be arbitrarily far ahead of `cursor_a`).
 - **`is_settled` vs. `is_final`:** Identical concepts. ASR's `is_final` is slated to be refactored to `is_settled`.
-- **`start_idx` / `end_idx`:** Describe how a prompt segment fits inside the full passage. For the passage itself, the intended convention is `start_idx = 0` and `end_idx = passage length - 1` (current code sets `words.length` in `state.ts` and exclusive `end_idx` in `matching.cpp`).
-- **`spacing`:** Trailing punctuation/whitespace only — passages and verses always begin with a word character, so there is no leading punctuation. Section headers/subheadings are stored separately in MySQL and will be rendered in the view.
+- **`start_idx` / `end_idx`:** Describe how a prompt segment fits inside the full passage. For the passage itself: `start_idx = 0` and `end_idx = passage length - 1`.
+- **`spacing`:** Trailing punctuation/whitespace only — passages and verses always begin with a word character, so there is no leading punctuation. Section headers/subheadings are stored separately in MySQL and rendered in the view.
+- **Individual vs. Whole-Object Setters:** On backend `GlobalState`, every attribute of `Segment` and `Diagnostics` has its own individual setter (e.g. `setSegmentMatches`, `setVerseMastery`). `DialogueResponse`, `HistoricalContext`, and `PhoneticKey` are set as whole objects only.
 - **Scoring & Persistence Metrics:**
-  - `mastery` (`0–1`): overall performance score — average of `fluency`, `accuracy`, and `proficiency`.
-  - `fluency` (`0–1`): recitation smoothness (higher for short pauses, faster pace, fewer order mismatches).
-  - `accuracy` (`0–1`): how well each word matched and how many times it was repeated.
-  - `proficiency` (`0–1`): struggle indicator (lower for long pauses and frequent mismatches; higher as the user demonstrates mastery without struggle).
-  - `challenge_scores` (`challengeScores` in current code): integer array recording how many times each word was incorrectly matched.
-  - `proficiency_json` (`passage_verses.proficiency_json`): JSON object storing all five values above (`mastery`, `fluency`, `accuracy`, `proficiency`, `challenge_scores`).
+  - **Verse-level (`passage_verses.proficiency_json`):**
+    - `mastery` (`0–1`): overall scale of how well the user is doing (avg of `fluency`, `accuracy`, and `proficiency`). Determines which words vanish.
+    - `fluency` (`0–1`): scale of fluent recitation (lower for long pauses, slow pace, more `#` order mismatches).
+    - `accuracy` (`0–1`): scale of how well each word was matched (lower for more `#` incorrect matches, even repeated on the same word). Inverse of proposed `challenge`: `1 - avg(challenge_scores)`.
+    - `proficiency` (`0–1`): scale of how much the user is struggling (lower for more `#` questions asked, more `#` filler words, if ≥ `avg_volume`).
+    - `challenge_scores` (`challengeScores` in current code): array of integers for how many times each word was incorrectly matched.
+  - **Passage-level (`passages`):**
+    - `mastery` (`0–1`): immediate average of verse-level `mastery`.
 
 #### Serialization Gotchas
 - **Match codes (`std::vector<char>`):** `global_state.cpp` serializes each `char` explicitly as a 1-character JSON string (`"C"`, `"I"`, `"A"`, `"J"`, `"S"`, `" "`), **not** as an integer byte value.
@@ -581,7 +635,10 @@ Additional Laravel starter-kit tables (migrations in `database/migrations/`): `u
 ### 5.5 Planned Periodic Persistence Sync
 
 When implemented, the engine will periodically flush session state (e.g., on interval, `stop_session`, `disconnect`, or `dialogue_done`) to Laravel over the internal Docker network (`http://app:8000/api/...`):
-- **Metrics to persist:** `passages.mastery`, `passages.fluency`, `passages.accuracy`, `passages.proficiency`, per-verse `passage_verses.proficiency_json`, and optionally `challengeScores` / `dialogueResponses`.
+- **Metrics to persist:**
+  - Verse-level (`passage_verses.proficiency_json`): `mastery`, `fluency`, `accuracy`, `proficiency`, and integer `challenge_scores`.
+  - Passage-level (`passages`): `mastery` computed as the immediate average of verse-level `mastery` (along with existing `fluency`, `accuracy`, `proficiency` columns as applicable).
+  - Optionally `dialogueResponses`.
 - **Recommended design:** Extend `POST /api/engine-event` (or add a dedicated authenticated `POST /api/sessions/{id}/sync` endpoint) with a shared internal bearer token/API key, `passage_id`, idempotent timestamps/sequence numbers, and server-side validation.
 
 ---

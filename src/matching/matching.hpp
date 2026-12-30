@@ -2,6 +2,7 @@
 
 #include "../global_state.hpp"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -17,9 +18,16 @@ struct SegmentPair {
 
 class MatchingService {
 public:
-    // Compares prompt_words against GlobalState::passage.words word-by-word,
-    // updates both passage.matches and prompt in GlobalState atomically,
-    // and returns the matched SegmentPair list.
+    using TentativeCallback = std::function<void(const std::string& json)>;
+
+    // Registers a direct WebSocket callback used to send tentative matches/order
+    // for unsettled inputs without mutating GlobalState.
+    void set_tentative_callback(TentativeCallback callback);
+
+    // Compares prompt_words against GlobalState::passage.words word-by-word.
+    // When is_settled == false: emits tentative matches/order via tentative_callback_
+    // without modifying GlobalState.
+    // When is_settled == true: updates GlobalState atomically (triggering state_update).
     std::vector<SegmentPair> find_matches(
                         const std::vector<std::string>& prompt_words,
                         bool is_settled = true);
@@ -37,6 +45,9 @@ public:
     static std::vector<std::string> split_words(const std::string& text);
     static std::string join_words(const std::vector<std::string>& words);
     static std::string join_with_spacing(const std::vector<std::string>& words, const std::vector<std::string>& spacing);
+
+private:
+    TentativeCallback tentative_callback_;
 };
 
 } // namespace matching

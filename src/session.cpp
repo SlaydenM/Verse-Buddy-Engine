@@ -229,7 +229,7 @@ private:
             return true;
         }
 
-        if (type == "prompt") {
+        if (type == "input") {
             std::vector<std::string> words;
             if (msg.contains("words") && msg.at("words").is_array()) {
                 for (const auto& item : msg.at("words")) {
@@ -237,13 +237,13 @@ private:
                 }
             } else if (msg.contains("text") && msg.at("text").is_string()) {
                 words = splitWhitespace(msg.at("text").get<std::string>());
-            } else if (msg.contains("prompt") && msg.at("prompt").is_string()) {
-                words = splitWhitespace(msg.at("prompt").get<std::string>());
+            } else if (msg.contains("input") && msg.at("input").is_string()) {
+                words = splitWhitespace(msg.at("input").get<std::string>());
             }
             bool is_settled = msg.contains("is_settled") && msg.at("is_settled").is_boolean() ? msg.at("is_settled").get<bool>() : false;
 
-            if (owner_.handlers_.onPrompt) {
-                owner_.handlers_.onPrompt(words, is_settled);
+            if (owner_.handlers_.onInput) {
+                owner_.handlers_.onInput(words, is_settled);
             }
             return true;
         }
@@ -254,8 +254,6 @@ private:
                 question = msg.at("text").get<std::string>();
             } else if (msg.contains("question") && msg.at("question").is_string()) {
                 question = msg.at("question").get<std::string>();
-            } else if (msg.contains("prompt") && msg.at("prompt").is_string()) {
-                question = msg.at("prompt").get<std::string>();
             }
 
             if (owner_.handlers_.onQuestion) {

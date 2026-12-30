@@ -20,15 +20,6 @@ std::string getStringOrEmpty(const nlohmann::json& obj, const char* key) {
     return {};
 }
 
-std::string serializeFloat(float val) {
-    if (!std::isfinite(val)) {
-        return "null";
-    }
-    std::ostringstream oss;
-    oss << val;
-    return oss.str();
-}
-
 std::string serializeStringVec(const std::vector<std::string>& vec) {
     std::string out = "[";
     for (std::size_t i = 0; i < vec.size(); ++i) {
@@ -59,60 +50,41 @@ std::string serializeCharVec(const std::vector<char>& vec) {
     return out;
 }
 
-std::string serializeFloatVec(const std::vector<float>& vec) {
-    std::string out = "[";
-    for (std::size_t i = 0; i < vec.size(); ++i) {
-        if (i > 0) out += ',';
-        out += serializeFloat(vec[i]);
-    }
-    out += ']';
-    return out;
-}
-
-std::string serializePhoneticKeys(const std::vector<GlobalState::PhoneticKey>& vec) {
-    std::string out = "[";
-    for (std::size_t i = 0; i < vec.size(); ++i) {
-        if (i > 0) out += ',';
-        out += R"({"word":)" + quoteJson(vec[i].word) +
-               R"(,"primary":)" + quoteJson(vec[i].primary) +
-               R"(,"secondary":)" + quoteJson(vec[i].secondary) + "}";
-    }
-    out += ']';
-    return out;
-}
-
-std::string serializeSegment(const GlobalState::Segment& seg) {
-    return std::string(R"({"text":)") + quoteJson(seg.text) +
-           R"(,"words":)" + serializeStringVec(seg.words) +
+// Serializes only the client-facing Segment fields (omits backend-only phonetic_keys)
+std::string serializeClientSegment(const GlobalState::Segment& seg) {
+    return std::string(R"({"words":)") + serializeStringVec(seg.words) +
            R"(,"spacing":)" + serializeStringVec(seg.spacing) +
            R"(,"matches":)" + serializeCharVec(seg.matches) +
            R"(,"order":)" + serializeBoolVec(seg.order) +
-           R"(,"phoneticKeys":)" + serializePhoneticKeys(seg.phoneticKeys) +
+           R"(,"is_settled":)" + (seg.is_settled ? "true" : "false") +
            R"(,"start_idx":)" + std::to_string(seg.start_idx) +
-           R"(,"end_idx":)" + std::to_string(seg.end_idx) +
-           R"(,"is_settled":)" + (seg.is_settled ? "true" : "false") + "}";
+           R"(,"end_idx":)" + std::to_string(seg.end_idx) + "}";
 }
 
-std::string serializeSegments(const std::vector<GlobalState::Segment>& vec) {
-    std::string out = "[";
-    for (std::size_t i = 0; i < vec.size(); ++i) {
-        if (i > 0) out += ',';
-        out += serializeSegment(vec[i]);
-    }
-    out += ']';
-    return out;
+bool clientSegmentEquals(const GlobalState::Segment& a, const GlobalState::Segment& b) {
+    return a.words == b.words &&
+           a.spacing == b.spacing &&
+           a.matches == b.matches &&
+           a.order == b.order &&
+           a.is_settled == b.is_settled &&
+           a.start_idx == b.start_idx &&
+           a.end_idx == b.end_idx;
 }
 
 std::string serializeDialogueResponses(const std::vector<GlobalState::DialogueResponse>& vec) {
     std::string out = "[";
     for (std::size_t i = 0; i < vec.size(); ++i) {
         if (i > 0) out += ',';
-        out += R"({"prompt":)" + quoteJson(vec[i].prompt) +
+        out += R"({"question":)" + quoteJson(vec[i].question) +
                R"(,"response":)" + quoteJson(vec[i].response) +
                R"(,"timestamp":)" + quoteJson(vec[i].timestamp) + "}";
     }
     out += ']';
     return out;
+}
+
+GlobalState::Segment latestPromptOrEmpty(const GlobalState::Data& d) {
+    return d.prompts.empty() ? GlobalState::Segment{} : d.prompts.back();
 }
 
 GlobalState::Segment parseSegment(const nlohmann::json& segObj) {
@@ -121,9 +93,6 @@ GlobalState::Segment parseSegment(const nlohmann::json& segObj) {
         return seg;
     }
 
-    if (segObj.contains("text") && segObj.at("text").is_string()) {
-        seg.text = segObj.at("text").get<std::string>();
-    }
     if (segObj.contains("words") && segObj.at("words").is_array()) {
         for (const auto& item : segObj.at("words")) {
             if (item.is_string()) seg.words.push_back(item.get<std::string>());
@@ -149,16 +118,8 @@ GlobalState::Segment parseSegment(const nlohmann::json& segObj) {
             if (item.is_boolean()) seg.order.push_back(item.get<bool>());
         }
     }
-    if (segObj.contains("phoneticKeys") && segObj.at("phoneticKeys").is_array()) {
-        for (const auto& item : segObj.at("phoneticKeys")) {
-            if (item.is_object()) {
-                GlobalState::PhoneticKey pk;
-                pk.word = getStringOrEmpty(item, "word");
-                pk.primary = getStringOrEmpty(item, "primary");
-                pk.secondary = getStringOrEmpty(item, "secondary");
-                seg.phoneticKeys.push_back(std::move(pk));
-            }
-        }
+    if (segObj.contains("is_settled") && segObj.at("is_settled").is_boolean()) {
+        seg.is_settled = segObj.at("is_settled").get<bool>();
     }
     if (segObj.contains("start_idx") && segObj.at("start_idx").is_number()) {
         seg.start_idx = segObj.at("start_idx").get<int>();
@@ -166,8 +127,16 @@ GlobalState::Segment parseSegment(const nlohmann::json& segObj) {
     if (segObj.contains("end_idx") && segObj.at("end_idx").is_number()) {
         seg.end_idx = segObj.at("end_idx").get<int>();
     }
-    if (segObj.contains("is_settled") && segObj.at("is_settled").is_boolean()) {
-        seg.is_settled = segObj.at("is_settled").get<bool>();
+    if (segObj.contains("phonetic_keys") && segObj.at("phonetic_keys").is_array()) {
+        for (const auto& item : segObj.at("phonetic_keys")) {
+            if (item.is_object()) {
+                GlobalState::PhoneticKey pk;
+                pk.word = getStringOrEmpty(item, "word");
+                pk.primary = getStringOrEmpty(item, "primary");
+                pk.secondary = getStringOrEmpty(item, "secondary");
+                seg.phonetic_keys.push_back(std::move(pk));
+            }
+        }
     }
 
     return seg;
@@ -205,6 +174,13 @@ void GlobalState::enforcePromptLimit(Data& d) {
         const auto excess = static_cast<std::ptrdiff_t>(d.prompts.size() - kMaxPrompts);
         d.prompts.erase(d.prompts.begin(), d.prompts.begin() + excess);
     }
+}
+
+GlobalState::Diagnostics& GlobalState::ensureVerseDiagnostics(Data& d, std::size_t verse_idx) {
+    if (verse_idx >= d.verse_diagnostics.size()) {
+        d.verse_diagnostics.resize(verse_idx + 1);
+    }
+    return d.verse_diagnostics[verse_idx];
 }
 
 GlobalState::ListenerId GlobalState::subscribe(Listener callback) {
@@ -279,34 +255,37 @@ std::vector<GlobalState::Segment> GlobalState::getPrompts() const {
     return data_.prompts;
 }
 
+std::vector<GlobalState::DialogueResponse> GlobalState::getDialogueResponses() const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return data_.dialogue_responses;
+}
+
 int GlobalState::getCursorA() const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return data_.cursorA;
+    return data_.cursor_a;
 }
 
 int GlobalState::getCursorB() const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return data_.cursorB;
+    return data_.cursor_b;
 }
 
-std::vector<GlobalState::DialogueResponse> GlobalState::getDialogueResponses() const {
+GlobalState::HistoricalContext GlobalState::getHistoricalContext() const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return data_.dialogueResponses;
+    return data_.historical_context;
 }
 
-std::vector<float> GlobalState::getChallengeScores() const {
+std::vector<GlobalState::Diagnostics> GlobalState::getVerseDiagnostics() const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return data_.challengeScores;
+    return data_.verse_diagnostics;
 }
 
-float GlobalState::getMastery() const {
+GlobalState::Diagnostics GlobalState::getVerseDiagnosticsAt(std::size_t verse_idx) const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return data_.mastery;
-}
-
-std::string GlobalState::getHistoricalContext() const {
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    return data_.historicalContext;
+    if (verse_idx >= data_.verse_diagnostics.size()) {
+        return {};
+    }
+    return data_.verse_diagnostics[verse_idx];
 }
 
 GlobalState::Data GlobalState::snapshot() const {
@@ -314,7 +293,7 @@ GlobalState::Data GlobalState::snapshot() const {
     return data_;
 }
 
-// --- Setters ---
+// --- Top-Level Setters ---
 
 void GlobalState::setPassage(Segment value) {
     withWriteLock([&](Data& d) { d.passage = std::move(value); }, Field::Passage);
@@ -340,12 +319,43 @@ void GlobalState::appendPrompt(Segment entry) {
     );
 }
 
-void GlobalState::setSegmentText(SegmentTarget target, std::string value) {
+void GlobalState::setCursorA(int value) {
+    withWriteLock([&](Data& d) { d.cursor_a = value; }, Field::CursorA);
+}
+
+void GlobalState::setCursorB(int value) {
+    withWriteLock([&](Data& d) { d.cursor_b = value; }, Field::CursorB);
+}
+
+void GlobalState::setDialogueResponses(std::vector<DialogueResponse> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).text = std::move(value); },
-        resolveSegmentField(target)
+        [&](Data& d) { d.dialogue_responses = std::move(value); },
+        Field::DialogueResponses
     );
 }
+
+void GlobalState::appendDialogueResponse(DialogueResponse entry) {
+    withWriteLock(
+        [&](Data& d) { d.dialogue_responses.push_back(std::move(entry)); },
+        Field::DialogueResponses
+    );
+}
+
+void GlobalState::setHistoricalContext(HistoricalContext value) {
+    withWriteLock(
+        [&](Data& d) { d.historical_context = std::move(value); },
+        Field::HistoricalContext
+    );
+}
+
+void GlobalState::setVerseDiagnostics(std::vector<Diagnostics> value) {
+    withWriteLock(
+        [&](Data& d) { d.verse_diagnostics = std::move(value); },
+        Field::VerseDiagnostics
+    );
+}
+
+// --- Individual Segment Setters ---
 
 void GlobalState::setSegmentWords(SegmentTarget target, std::vector<std::string> value) {
     withWriteLock(
@@ -375,9 +385,9 @@ void GlobalState::setSegmentOrder(SegmentTarget target, std::vector<bool> value)
     );
 }
 
-void GlobalState::setSegmentPhoneticKeys(SegmentTarget target, std::vector<PhoneticKey> value) {
+void GlobalState::setSegmentIsSettled(SegmentTarget target, bool value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).phoneticKeys = std::move(value); },
+        [&](Data& d) { resolveSegment(d, target).is_settled = value; },
         resolveSegmentField(target)
     );
 }
@@ -396,48 +406,53 @@ void GlobalState::setSegmentEndIdx(SegmentTarget target, int value) {
     );
 }
 
-void GlobalState::setSegmentIsSettled(SegmentTarget target, bool value) {
+void GlobalState::setSegmentPhoneticKeys(SegmentTarget target, std::vector<PhoneticKey> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).is_settled = value; },
+        [&](Data& d) { resolveSegment(d, target).phonetic_keys = std::move(value); },
         resolveSegmentField(target)
     );
 }
 
-void GlobalState::setCursorA(int value) {
-    withWriteLock([&](Data& d) { d.cursorA = value; }, Field::CursorA);
-}
+// --- Individual Diagnostics Setters ---
 
-void GlobalState::setCursorB(int value) {
-    withWriteLock([&](Data& d) { d.cursorB = value; }, Field::CursorB);
-}
-
-void GlobalState::setDialogueResponses(std::vector<DialogueResponse> value) {
+void GlobalState::setVerseMastery(std::size_t verse_idx, float value) {
     withWriteLock(
-        [&](Data& d) { d.dialogueResponses = std::move(value); },
-        Field::DialogueResponses
+        [verse_idx, value](Data& d) { ensureVerseDiagnostics(d, verse_idx).mastery = value; },
+        Field::VerseDiagnostics
     );
 }
 
-void GlobalState::appendDialogueResponse(DialogueResponse entry) {
+void GlobalState::setVerseFluency(std::size_t verse_idx, float value) {
     withWriteLock(
-        [&](Data& d) { d.dialogueResponses.push_back(std::move(entry)); },
-        Field::DialogueResponses
+        [verse_idx, value](Data& d) { ensureVerseDiagnostics(d, verse_idx).fluency = value; },
+        Field::VerseDiagnostics
     );
 }
 
-void GlobalState::setChallengeScores(std::vector<float> value) {
-    withWriteLock([&](Data& d) { d.challengeScores = std::move(value); }, Field::ChallengeScores);
+void GlobalState::setVerseAccuracy(std::size_t verse_idx, float value) {
+    withWriteLock(
+        [verse_idx, value](Data& d) { ensureVerseDiagnostics(d, verse_idx).accuracy = value; },
+        Field::VerseDiagnostics
+    );
 }
 
-void GlobalState::setMastery(float value) {
-    withWriteLock([&](Data& d) { d.mastery = value; }, Field::Mastery);
+void GlobalState::setVerseProficiency(std::size_t verse_idx, float value) {
+    withWriteLock(
+        [verse_idx, value](Data& d) { ensureVerseDiagnostics(d, verse_idx).proficiency = value; },
+        Field::VerseDiagnostics
+    );
 }
 
-void GlobalState::setHistoricalContext(std::string value) {
-    withWriteLock([&](Data& d) { d.historicalContext = std::move(value); }, Field::HistoricalContext);
+void GlobalState::setVerseChallengeScores(std::size_t verse_idx, std::vector<float> value) {
+    withWriteLock(
+        [verse_idx, &value](Data& d) {
+            ensureVerseDiagnostics(d, verse_idx).challenge_scores = std::move(value);
+        },
+        Field::VerseDiagnostics
+    );
 }
 
-// --- Lifecycle & JSON Serialization ---
+// --- Lifecycle & Client-Facing JSON Serialization ---
 
 void GlobalState::loadFromJson(const nlohmann::json& stateObj, bool notify) {
     if (!stateObj.is_object()) {
@@ -456,34 +471,63 @@ void GlobalState::loadFromJson(const nlohmann::json& stateObj, bool notify) {
             }
         }
         enforcePromptLimit(next);
+    } else if (stateObj.contains("prompt") && stateObj.at("prompt").is_object()) {
+        Segment p = parseSegment(stateObj.at("prompt"));
+        if (!p.words.empty()) {
+            next.prompts.push_back(std::move(p));
+        }
     }
-    if (stateObj.contains("cursorA") && stateObj.at("cursorA").is_number()) {
-        next.cursorA = stateObj.at("cursorA").get<int>();
-    }
-    if (stateObj.contains("cursorB") && stateObj.at("cursorB").is_number()) {
-        next.cursorB = stateObj.at("cursorB").get<int>();
-    }
-    if (stateObj.contains("dialogueResponses") && stateObj.at("dialogueResponses").is_array()) {
-        for (const auto& item : stateObj.at("dialogueResponses")) {
+    if (stateObj.contains("dialogue_responses") && stateObj.at("dialogue_responses").is_array()) {
+        for (const auto& item : stateObj.at("dialogue_responses")) {
             if (item.is_object()) {
                 DialogueResponse dr;
-                dr.prompt = getStringOrEmpty(item, "prompt");
+                dr.question = getStringOrEmpty(item, "question");
                 dr.response = getStringOrEmpty(item, "response");
                 dr.timestamp = getStringOrEmpty(item, "timestamp");
-                next.dialogueResponses.push_back(std::move(dr));
+                next.dialogue_responses.push_back(std::move(dr));
             }
         }
     }
-    if (stateObj.contains("challengeScores") && stateObj.at("challengeScores").is_array()) {
-        for (const auto& item : stateObj.at("challengeScores")) {
-            if (item.is_number()) next.challengeScores.push_back(item.get<float>());
+    if (stateObj.contains("cursor_a") && stateObj.at("cursor_a").is_number()) {
+        next.cursor_a = stateObj.at("cursor_a").get<int>();
+    }
+    if (stateObj.contains("cursor_b") && stateObj.at("cursor_b").is_number()) {
+        next.cursor_b = stateObj.at("cursor_b").get<int>();
+    }
+    if (stateObj.contains("historical_context") && stateObj.at("historical_context").is_object()) {
+        const auto& hc = stateObj.at("historical_context");
+        next.historical_context.book = getStringOrEmpty(hc, "book");
+        next.historical_context.passage = getStringOrEmpty(hc, "passage");
+        if (hc.contains("verses") && hc.at("verses").is_array()) {
+            for (const auto& v : hc.at("verses")) {
+                if (v.is_string()) next.historical_context.verses.push_back(v.get<std::string>());
+            }
         }
     }
-    if (stateObj.contains("mastery") && stateObj.at("mastery").is_number()) {
-        next.mastery = stateObj.at("mastery").get<float>();
-    }
-    if (stateObj.contains("historicalContext") && stateObj.at("historicalContext").is_string()) {
-        next.historicalContext = stateObj.at("historicalContext").get<std::string>();
+    if (stateObj.contains("verse_diagnostics") && stateObj.at("verse_diagnostics").is_array()) {
+        for (const auto& item : stateObj.at("verse_diagnostics")) {
+            if (item.is_object()) {
+                Diagnostics diag;
+                if (item.contains("mastery") && item.at("mastery").is_number()) {
+                    diag.mastery = item.at("mastery").get<float>();
+                }
+                if (item.contains("fluency") && item.at("fluency").is_number()) {
+                    diag.fluency = item.at("fluency").get<float>();
+                }
+                if (item.contains("accuracy") && item.at("accuracy").is_number()) {
+                    diag.accuracy = item.at("accuracy").get<float>();
+                }
+                if (item.contains("proficiency") && item.at("proficiency").is_number()) {
+                    diag.proficiency = item.at("proficiency").get<float>();
+                }
+                if (item.contains("challenge_scores") && item.at("challenge_scores").is_array()) {
+                    for (const auto& s : item.at("challenge_scores")) {
+                        if (s.is_number()) diag.challenge_scores.push_back(s.get<float>());
+                    }
+                }
+                next.verse_diagnostics.push_back(std::move(diag));
+            }
+        }
     }
 
     Data curr;
@@ -507,32 +551,28 @@ void GlobalState::reset() {
     withWriteLock([](Data& d) { d = Data{}; }, Field::Multiple);
 }
 
+// Emits ONLY frontend-visible fields: passage, prompt (singular latest), dialogue_responses, cursor_a, cursor_b
 std::string GlobalState::serializeDiffJson(const Data& prev, const Data& curr) {
     std::vector<std::string> fields;
 
-    if (prev.passage != curr.passage) {
-        fields.push_back(R"("passage":)" + serializeSegment(curr.passage));
+    if (!clientSegmentEquals(prev.passage, curr.passage)) {
+        fields.push_back(R"("passage":)" + serializeClientSegment(curr.passage));
     }
-    if (prev.prompts != curr.prompts) {
-        fields.push_back(R"("prompts":)" + serializeSegments(curr.prompts));
+
+    const Segment prevPrompt = latestPromptOrEmpty(prev);
+    const Segment currPrompt = latestPromptOrEmpty(curr);
+    if (!clientSegmentEquals(prevPrompt, currPrompt)) {
+        fields.push_back(R"("prompt":)" + serializeClientSegment(currPrompt));
     }
-    if (prev.cursorA != curr.cursorA) {
-        fields.push_back(R"("cursorA":)" + std::to_string(curr.cursorA));
+
+    if (prev.dialogue_responses != curr.dialogue_responses) {
+        fields.push_back(R"("dialogue_responses":)" + serializeDialogueResponses(curr.dialogue_responses));
     }
-    if (prev.cursorB != curr.cursorB) {
-        fields.push_back(R"("cursorB":)" + std::to_string(curr.cursorB));
+    if (prev.cursor_a != curr.cursor_a) {
+        fields.push_back(R"("cursor_a":)" + std::to_string(curr.cursor_a));
     }
-    if (prev.dialogueResponses != curr.dialogueResponses) {
-        fields.push_back(R"("dialogueResponses":)" + serializeDialogueResponses(curr.dialogueResponses));
-    }
-    if (prev.challengeScores != curr.challengeScores) {
-        fields.push_back(R"("challengeScores":)" + serializeFloatVec(curr.challengeScores));
-    }
-    if (prev.mastery != curr.mastery) {
-        fields.push_back(R"("mastery":)" + serializeFloat(curr.mastery));
-    }
-    if (prev.historicalContext != curr.historicalContext) {
-        fields.push_back(R"("historicalContext":)" + quoteJson(curr.historicalContext));
+    if (prev.cursor_b != curr.cursor_b) {
+        fields.push_back(R"("cursor_b":)" + std::to_string(curr.cursor_b));
     }
 
     if (fields.empty()) {
@@ -550,14 +590,11 @@ std::string GlobalState::serializeDiffJson(const Data& prev, const Data& curr) {
 
 std::string GlobalState::serializeFullJson(const Data& data) {
     return std::string(R"({"type":"state_snapshot","state":{)") +
-           R"("passage":)" + serializeSegment(data.passage) +
-           R"(,"prompts":)" + serializeSegments(data.prompts) +
-           R"(,"cursorA":)" + std::to_string(data.cursorA) +
-           R"(,"cursorB":)" + std::to_string(data.cursorB) +
-           R"(,"dialogueResponses":)" + serializeDialogueResponses(data.dialogueResponses) +
-           R"(,"challengeScores":)" + serializeFloatVec(data.challengeScores) +
-           R"(,"mastery":)" + serializeFloat(data.mastery) +
-           R"(,"historicalContext":)" + quoteJson(data.historicalContext) +
+           R"("passage":)" + serializeClientSegment(data.passage) +
+           R"(,"prompt":)" + serializeClientSegment(latestPromptOrEmpty(data)) +
+           R"(,"dialogue_responses":)" + serializeDialogueResponses(data.dialogue_responses) +
+           R"(,"cursor_a":)" + std::to_string(data.cursor_a) +
+           R"(,"cursor_b":)" + std::to_string(data.cursor_b) +
            "}}";
 }
 
@@ -565,12 +602,11 @@ const char* GlobalState::fieldToString(Field field) {
     switch (field) {
         case Field::Passage:           return "passage";
         case Field::Prompts:           return "prompts";
-        case Field::CursorA:           return "cursorA";
-        case Field::CursorB:           return "cursorB";
-        case Field::DialogueResponses: return "dialogueResponses";
-        case Field::ChallengeScores:   return "challengeScores";
-        case Field::Mastery:           return "mastery";
-        case Field::HistoricalContext: return "historicalContext";
+        case Field::DialogueResponses: return "dialogue_responses";
+        case Field::CursorA:           return "cursor_a";
+        case Field::CursorB:           return "cursor_b";
+        case Field::HistoricalContext: return "historical_context";
+        case Field::VerseDiagnostics:  return "verse_diagnostics";
         case Field::Multiple:          return "multiple";
     }
     return "unknown";
@@ -591,14 +627,14 @@ namespace {
 
 void incrementCursorA(int delta) {
     GlobalState::instance().withWriteLock(
-        [delta](GlobalState::Data& d) { d.cursorA += delta; },
+        [delta](GlobalState::Data& d) { d.cursor_a += delta; },
         GlobalState::Field::CursorA
     );
 }
 
 void incrementCursorB(int delta) {
     GlobalState::instance().withWriteLock(
-        [delta](GlobalState::Data& d) { d.cursorB += delta; },
+        [delta](GlobalState::Data& d) { d.cursor_b += delta; },
         GlobalState::Field::CursorB
     );
 }
@@ -615,23 +651,31 @@ char appendRandomMatch() {
     return picked;
 }
 
-float incrementMastery(float delta) {
+float incrementMastery(std::size_t verse_idx, float delta) {
     return GlobalState::instance().withWriteLock(
-        [delta](GlobalState::Data& d) {
-            d.mastery += delta;
-            return d.mastery;
+        [verse_idx, delta](GlobalState::Data& d) {
+            if (verse_idx >= d.verse_diagnostics.size()) {
+                d.verse_diagnostics.resize(verse_idx + 1);
+            }
+            d.verse_diagnostics[verse_idx].mastery += delta;
+            return d.verse_diagnostics[verse_idx].mastery;
         },
-        GlobalState::Field::Mastery
+        GlobalState::Field::VerseDiagnostics
     );
 }
 
-float appendRandomChallengeScore(float minScore, float maxScore) {
+float appendRandomChallengeScore(std::size_t verse_idx, float minScore, float maxScore) {
     std::uniform_real_distribution<float> dist(minScore, maxScore);
     const float score = dist(threadRng());
 
     GlobalState::instance().withWriteLock(
-        [score](GlobalState::Data& d) { d.challengeScores.push_back(score); },
-        GlobalState::Field::ChallengeScores
+        [verse_idx, score](GlobalState::Data& d) {
+            if (verse_idx >= d.verse_diagnostics.size()) {
+                d.verse_diagnostics.resize(verse_idx + 1);
+            }
+            d.verse_diagnostics[verse_idx].challenge_scores.push_back(score);
+        },
+        GlobalState::Field::VerseDiagnostics
     );
     return score;
 }
@@ -640,16 +684,16 @@ void loadSamplePassage() {
     GlobalState::instance().withWriteLock(
         [](GlobalState::Data& d) {
             d.passage = GlobalState::Segment{};
-            d.passage.text = "The quick brown fox jumps over the lazy dog.";
             d.passage.words = {"the", "quick", "brown", "fox", "jumps", "over", "the", "lazy", "dog"};
             d.passage.spacing = {" ", " ", " ", " ", " ", " ", " ", " ", "."};
             d.passage.order = {true, true, true, true, true, true, true, true, true};
+            d.passage.is_settled = false;
             d.passage.start_idx = 0;
-            d.passage.end_idx = static_cast<int>(d.passage.words.size());
+            d.passage.end_idx = static_cast<int>(d.passage.words.size()) - 1;
             d.prompts.clear();
-            d.historicalContext = "Sample typing/reading test passage.";
-            d.cursorA = 0;
-            d.cursorB = 0;
+            d.historical_context = {"Sample", "Sample typing/reading test passage.", {}};
+            d.cursor_a = 0;
+            d.cursor_b = 0;
         },
         GlobalState::Field::Multiple
     );
@@ -668,8 +712,8 @@ void runMultithreadedStressTest(int numThreads, int iterationsPerThread) {
             for (int i = 0; i < iterationsPerThread; ++i) {
                 incrementCursorA(1);
                 appendRandomMatch();
-                incrementMastery(0.1f);
-                appendRandomChallengeScore();
+                incrementMastery(0, 0.1f);
+                appendRandomChallengeScore(0);
             }
         });
     }
