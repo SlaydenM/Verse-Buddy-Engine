@@ -22,6 +22,7 @@ add_executable(server
     src/asr.cpp
     src/dialogue/dialogue.cpp
     src/dialogue/dialogue-stream.cpp
+    src/classifiers/question_classifier.cpp
     src/matching/matching.cpp
     src/matching/double-metaphone/double_metaphone.cpp
 )

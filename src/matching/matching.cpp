@@ -59,20 +59,30 @@ bool words_equal(const std::string& a, const std::string& b) {
     // return words_alike(a, b);
 }
 
+void sanitize_order(std::vector<bool>& order, const std::vector<char>& matches) {
+    // Enforce order indicator invariants: never after the last word, and never
+    // between two non-correct matches (must be tangent to at least one 'C' match).
+    const std::size_t len = matches.size();
+    order.resize(len, true);
+    for (std::size_t k = 0; k < len; ++k) {
+        if (k + 1 >= len) {
+            order[k] = true;
+        } else if (matches[k] != MATCH_CORRECT && matches[k + 1] != MATCH_CORRECT) {
+            order[k] = true;
+        }
+    }
+}
+
 } // namespace
 
 /*
- * Finds the best fit of a short `prompt` (prompt) inside the GlobalState
- * passage (target), allowing free leading/trailing gaps in the passage and
- * flat-cost jumps across large gaps. Updates GlobalState atomically.
+ * Finds the best fit of a short `prompt` inside the GlobalState passage (target),
+ * allowing free leading/trailing gaps in the passage and flat-cost jumps across
+ * large gaps. Updates GlobalState directly.
  *
  * Time Complexity:  O(len(prompt) * len(target))
  * Space Complexity: O(len(prompt) * len(target))
  */
-void MatchingService::set_tentative_callback(TentativeCallback callback) {
-    tentative_callback_ = std::move(callback);
-}
-
 std::vector<SegmentPair> MatchingService::find_matches(
     const std::vector<std::string>& prompt,
     bool is_settled) {
@@ -215,7 +225,7 @@ std::vector<SegmentPair> MatchingService::find_matches(
     }
 
     // Backtrack from (M, best_end_col) to row 0, splitting into SegmentPairs on every OP_JUMP
-    std::vector<SegmentPair> segments;
+    std::vector<SegmentPair> pairs;
     int i = M;
     int j = best_end_col;
 
@@ -244,15 +254,15 @@ std::vector<SegmentPair> MatchingService::find_matches(
         SegmentPair pair;
 
         // Passage segment
-        pair.passage.start_idx = t_start;
-        pair.passage.end_idx = seg_t_end;
+        pair.passage_start_idx = t_start;
+        pair.passage_end_idx = seg_t_end;
         pair.passage.words.assign(t_words_buf.rbegin(), t_words_buf.rend());
         pair.passage.spacing.assign(t_spacing_buf.rbegin(), t_spacing_buf.rend());
         pair.passage.matches.assign(t_matches_buf.rbegin(), t_matches_buf.rend());
 
         // Prompt segment
-        pair.prompt.start_idx = p_start;
-        pair.prompt.end_idx = seg_p_end;
+        pair.prompt_start_idx = p_start;
+        pair.prompt_end_idx = seg_p_end;
         pair.prompt.words.assign(p_words_buf.rbegin(), p_words_buf.rend());
         pair.prompt.matches.assign(p_matches_buf.rbegin(), p_matches_buf.rend());
         pair.prompt.spacing.assign(pair.prompt.words.size(), " ");
@@ -260,7 +270,7 @@ std::vector<SegmentPair> MatchingService::find_matches(
             pair.prompt.spacing.back().clear();
         }
 
-        segments.push_back(std::move(pair));
+        pairs.push_back(std::move(pair));
 
         p_words_buf.clear();
         p_matches_buf.clear();
@@ -317,52 +327,40 @@ std::vector<SegmentPair> MatchingService::find_matches(
 
     // Flush the initial segment once we hit row 0
     flush_segment(0, j);
-    std::reverse(segments.begin(), segments.end());
+    std::reverse(pairs.begin(), pairs.end());
 
-    // Build full passage match/order arrays and full prompt segment for GlobalState.
-    // order[k] represents the boundary AFTER word k (size N: starts after the first
-    // word, ends after the last word). false renders a red "." indicator.
-    std::vector<char> full_passage_matches(static_cast<std::size_t>(N), MATCH_NONE);
+    // Build unsettled Prompts (one Prompt per aligned segment) and compute each
+    // prompt's diff_matches / diff_order against a running copy of the passage state.
     std::vector<char> running_passage_matches =
         (target_passage.matches.size() == static_cast<std::size_t>(N))
             ? target_passage.matches
             : std::vector<char>(static_cast<std::size_t>(N), MATCH_NONE);
-    std::vector<bool> full_passage_order =
+    std::vector<bool> running_passage_order =
         (target_passage.order.size() == static_cast<std::size_t>(N))
             ? target_passage.order
             : std::vector<bool>(static_cast<std::size_t>(N), true);
 
-    Segment full_prompt;
-    full_prompt.words = prompt;
-    full_prompt.spacing.assign(prompt.size(), " ");
-    full_prompt.spacing.back().clear();
-    full_prompt.matches.assign(prompt.size(), MATCH_ALIKE);
-    full_prompt.order.assign(prompt.size(), true);
-    full_prompt.phonetic_keys = get_phonetic_keys(prompt);
-    full_prompt.start_idx = 0;
-    full_prompt.end_idx = M;
-    full_prompt.is_settled = is_settled;
+    int prev_cursor = state_snapshot.cursor;
+    std::vector<Prompt> unsettled_prompts;
+    unsettled_prompts.reserve(pairs.size());
 
-    int prev_cursor = state_snapshot.cursor_a;
-    int cursor_pos = prev_cursor;
-    bool has_passage_segment = false;
+    for (auto& pair : pairs) {
+        pair.passage.order.assign(pair.passage.words.size(), true);
+        pair.prompt.order.assign(pair.prompt.words.size(), true);
 
-    for (auto& seg : segments) {
-        seg.passage.order.assign(seg.passage.words.size(), true);
-        seg.prompt.order.assign(seg.prompt.words.size(), true);
+        Prompt p;
+        p.words = pair.prompt.words;
+        p.spacing = pair.prompt.spacing;
+        p.matches = pair.prompt.matches;
+        p.order.assign(pair.prompt.words.size(), true);
+        p.start_idx = pair.passage_start_idx;
+        p.diff_matches = pair.passage.matches;
+        p.diff_order.assign(pair.passage.matches.size(), true);
+        p.phonetic_keys = get_phonetic_keys(pair.prompt.words);
 
-        // Update the prompt match codes
-        for (std::size_t k = 0; k < seg.prompt.matches.size(); ++k) {
-            const int idx = seg.prompt.start_idx + static_cast<int>(k);
-            if (idx >= 0 && idx < M) {
-                const auto u_idx = static_cast<std::size_t>(idx);
-                full_prompt.matches[u_idx] = seg.prompt.matches[k];
-            }
-        }
-
-        if (!seg.passage.words.empty()) {
-            const int s = seg.passage.start_idx;
-            const int e = seg.passage.end_idx;
+        if (!pair.passage.words.empty()) {
+            const int s = pair.passage_start_idx;
+            const int e = pair.passage_end_idx;
 
             // Mark the passage entry boundary s - 1 out of order on a jump/discontinuity
             // unless that boundary was already covered cleanly by correct ("C") matches
@@ -374,154 +372,159 @@ std::vector<SegmentPair> MatchingService::find_matches(
                 const bool prev_covered =
                     running_passage_matches[u_prev] == MATCH_CORRECT &&
                     running_passage_matches[u_curr] == MATCH_CORRECT &&
-                    full_passage_order[u_prev];
+                    running_passage_order[u_prev];
                 if (!prev_covered) {
-                    full_passage_order[u_prev] = false;
+                    running_passage_order[u_prev] = false;
                 }
             }
 
-            // Boundaries strictly inside this contiguous segment are cleared only when
-            // both adjacent words in this segment are correct ("C") matches.
-            const int inner_start = std::max(0, s);
-            const int inner_end = std::min(N, e) - 1;
-            for (int b = inner_start; b < inner_end; ++b) {
-                const std::size_t rel_left = static_cast<std::size_t>(b - s);
-                const std::size_t rel_right = rel_left + 1;
-                if (rel_right < seg.passage.matches.size() &&
-                    seg.passage.matches[rel_left] == MATCH_CORRECT &&
-                    seg.passage.matches[rel_right] == MATCH_CORRECT) {
-                    full_passage_order[static_cast<std::size_t>(b)] = true;
-                }
-            }
-
-            // Mark the prompt boundary between segments when a jump occurs within this prompt.
-            if (has_passage_segment && s != prev_cursor) {
-                const int p_boundary = seg.prompt.start_idx - 1;
-                if (p_boundary >= 0 && p_boundary + 1 < M) {
-                    full_prompt.order[static_cast<std::size_t>(p_boundary)] = false;
-                }
-            }
-
-            for (std::size_t k = 0; k < seg.passage.matches.size(); ++k) {
+            // Compute diff_order for [s, e): internal boundaries are cleared to true
+            // only when both adjacent words in this segment are correct ("C") matches.
+            // Otherwise preserve the running passage order value.
+            for (std::size_t k = 0; k < pair.passage.matches.size(); ++k) {
                 const int idx = s + static_cast<int>(k);
                 if (idx >= 0 && idx < N) {
                     const auto u_idx = static_cast<std::size_t>(idx);
-                    if (full_passage_matches[u_idx] != MATCH_CORRECT ||
-                        seg.passage.matches[k] == MATCH_CORRECT) {
-                        full_passage_matches[u_idx] = seg.passage.matches[k];
-                    }
-                    if (running_passage_matches[u_idx] != MATCH_CORRECT) {
-                        running_passage_matches[u_idx] = seg.passage.matches[k];
+                    if (k + 1 < pair.passage.matches.size() &&
+                        pair.passage.matches[k] == MATCH_CORRECT &&
+                        pair.passage.matches[k + 1] == MATCH_CORRECT) {
+                        p.diff_order[k] = true;
+                        running_passage_order[u_idx] = true;
+                    } else {
+                        p.diff_order[k] = running_passage_order[u_idx];
                     }
                 }
             }
 
-            has_passage_segment = true;
+            pair.passage.order = p.diff_order;
+
+            for (std::size_t k = 0; k < pair.passage.matches.size(); ++k) {
+                const int idx = s + static_cast<int>(k);
+                if (idx >= 0 && idx < N) {
+                    const auto u_idx = static_cast<std::size_t>(idx);
+                    if (running_passage_matches[u_idx] != MATCH_CORRECT) {
+                        running_passage_matches[u_idx] = pair.passage.matches[k];
+                    }
+                }
+            }
+
             prev_cursor = e;
-            cursor_pos = e;
         }
+
+        sanitize_order(p.order, p.matches);
+        unsettled_prompts.push_back(std::move(p));
     }
 
-    // Enforce order indicator invariants: never after the last word, and never
-    // between two non-correct matches (must be tangent to at least one 'C' match).
-    auto sanitize_order = [](std::vector<bool>& order, const std::vector<char>& matches) {
-        const std::size_t len = matches.size();
-        order.resize(len, true);
-        for (std::size_t k = 0; k < len; ++k) {
-            if (k + 1 >= len) {
-                order[k] = true;
-            } else if (matches[k] != MATCH_CORRECT && matches[k + 1] != MATCH_CORRECT) {
-                order[k] = true;
-            }
-        }
-    };
-    sanitize_order(full_passage_order, running_passage_matches);
-    sanitize_order(full_prompt.order, full_prompt.matches);
+    // Update unsettled_prompts directly in GlobalState (immediately syncs to client).
+    GlobalState::instance().updateUnsettledPrompts(std::move(unsettled_prompts));
 
     if (!is_settled) {
-        // Unsettled input: send tentative matches & order directly to client without mutating GlobalState.
-        if (tentative_callback_) {
-            const std::vector<char>& tentative_passage_matches = running_passage_matches;
-
-            nlohmann::json p_matches = nlohmann::json::array();
-            for (char c : tentative_passage_matches) {
-                p_matches.push_back(std::string(1, c));
-            }
-            nlohmann::json pr_matches = nlohmann::json::array();
-            for (char c : full_prompt.matches) {
-                pr_matches.push_back(std::string(1, c));
-            }
-
-            const nlohmann::json msg = {
-                {"type", "tentative_state"},
-                {"passage", {
-                    {"matches", std::move(p_matches)},
-                    {"order", full_passage_order}
-                }},
-                {"prompt", {
-                    {"words", full_prompt.words},
-                    {"spacing", full_prompt.spacing},
-                    {"matches", std::move(pr_matches)},
-                    {"order", full_prompt.order},
-                    {"is_settled", false},
-                    {"start_idx", full_prompt.start_idx},
-                    {"end_idx", full_prompt.end_idx}
-                }}
-            };
-            tentative_callback_(msg.dump());
-        }
-        std::cout << "[Matching] Tentative alignment for " << M << " unsettled word(s) across "
-                  << segments.size() << " segment(s) (score=" << best_final_score << ")"
+        std::cout << "[Matching] Updated unsettled_prompts for " << M << " word(s) across "
+                  << pairs.size() << " segment(s) (score=" << best_final_score << ")"
                   << std::endl;
-        return segments;
+        return pairs;
     }
 
-    update_state(target, full_passage_matches, full_passage_order, cursor_pos, full_prompt, segments);
+    settlePrompts();
 
     std::cout << "[Matching] Settled alignment for " << M << " prompt word(s) across "
-              << segments.size() << " segment(s) (score=" << best_final_score << ")"
+              << pairs.size() << " segment(s) (score=" << best_final_score << ")"
               << std::endl;
 
-    return segments;
+    return pairs;
 }
 
-void MatchingService::update_state(const std::vector<std::string>& target,
-                                   const std::vector<char>& full_passage_matches,
-                                   const std::vector<bool>& full_passage_order,
-                                   int cursor_pos,
-                                   const Segment& full_prompt,
-                                   const std::vector<SegmentPair>& segments) {
-    // Atomically update passage matches + order + prompt segment + cursor_a in one diff push
+void MatchingService::settlePrompts() {
+    const GlobalState::Data state_snapshot = GlobalState::instance().snapshot();
+    const auto& passage = state_snapshot.passage;
+    const auto& unsettled = state_snapshot.unsettled_prompts;
+    const int N = static_cast<int>(passage.words.size());
+
+    if (unsettled.empty()) {
+        return;
+    }
+
+    std::vector<char> updated_matches =
+        (passage.matches.size() == static_cast<std::size_t>(N))
+            ? passage.matches
+            : std::vector<char>(static_cast<std::size_t>(N), MATCH_NONE);
+    std::vector<bool> updated_order =
+        (passage.order.size() == static_cast<std::size_t>(N))
+            ? passage.order
+            : std::vector<bool>(static_cast<std::size_t>(N), true);
+    int cursor = state_snapshot.cursor;
+
+    for (const auto& prompt : unsettled) {
+        if (prompt.diff_matches.empty()) {
+            continue;
+        }
+
+        const int s = prompt.start_idx;
+        const int e = s + static_cast<int>(prompt.diff_matches.size());
+
+        // Mark entry boundary s - 1 out of order on a jump unless already covered by 'C' on both sides.
+        if (s > 0 && s < N && s != cursor) {
+            const auto u_prev = static_cast<std::size_t>(s - 1);
+            const auto u_curr = static_cast<std::size_t>(s);
+            const bool prev_covered =
+                updated_matches[u_prev] == MATCH_CORRECT &&
+                updated_matches[u_curr] == MATCH_CORRECT &&
+                updated_order[u_prev];
+            if (!prev_covered) {
+                updated_order[u_prev] = false;
+            }
+        }
+
+        // Apply diff_matches starting at start_idx (preserving existing 'C' matches).
+        for (std::size_t k = 0; k < prompt.diff_matches.size(); ++k) {
+            const int idx = s + static_cast<int>(k);
+            if (idx >= 0 && idx < N) {
+                const auto u_idx = static_cast<std::size_t>(idx);
+                if (updated_matches[u_idx] != MATCH_CORRECT) {
+                    updated_matches[u_idx] = prompt.diff_matches[k];
+                }
+            }
+        }
+
+        // Apply diff_order starting at start_idx.
+        for (std::size_t k = 0; k < prompt.diff_order.size(); ++k) {
+            const int idx = s + static_cast<int>(k);
+            if (idx >= 0 && idx < N) {
+                updated_order[static_cast<std::size_t>(idx)] = prompt.diff_order[k];
+            }
+        }
+
+        cursor = e;
+    }
+
+    sanitize_order(updated_order, updated_matches);
+
     GlobalState::instance().withWriteLock(
         [&](GlobalState::Data& d) {
-            if (d.passage.words.size() == target.size()) {
-                d.passage.matches = merge_matches(d.passage.matches, segments);
-                d.passage.order = full_passage_order;
-                d.cursor_a = cursor_pos;
+            if (d.passage.words.size() == static_cast<std::size_t>(N)) {
+                d.passage.matches = std::move(updated_matches);
+                d.passage.order = std::move(updated_order);
+                d.cursor = cursor;
             }
-            if (!d.prompts.empty() && !d.prompts.back().is_settled)
-                d.prompts.back() = full_prompt;
-            else
-                d.prompts.push_back(full_prompt);
         },
         GlobalState::Field::Multiple
     );
-}
-std::vector<char> MatchingService::merge_matches(
-    const std::vector<char> matches, 
-    const std::vector<SegmentPair>& segments) {
-    // return as one list of matches
-    // how is passage stored?
-    // more importantly, how are passage matches stored? As full passage size and indexed, or relative?
-    // relative, indexes just show position
 
-    if (segments.empty() || matches.empty()) return {};
+    GlobalState::instance().movePrompts();
+}
+
+std::vector<char> MatchingService::merge_matches(
+    const std::vector<char> matches,
+    const std::vector<SegmentPair>& pairs) {
+    if (pairs.empty() || matches.empty()) return {};
 
     std::vector<char> merged{matches};
-    for (const auto& seg : segments) {
-        for (std::size_t i = seg.passage.start_idx; i < seg.passage.end_idx; ++i) {
-            if (matches[i] != MATCH_CORRECT) {
-                merged[i] = seg.passage.matches[i - seg.passage.start_idx];
+    for (const auto& pair : pairs) {
+        for (int i = pair.passage_start_idx; i < pair.passage_end_idx; ++i) {
+            if (i >= 0 && static_cast<std::size_t>(i) < matches.size() &&
+                matches[static_cast<std::size_t>(i)] != MATCH_CORRECT) {
+                merged[static_cast<std::size_t>(i)] =
+                    pair.passage.matches[static_cast<std::size_t>(i - pair.passage_start_idx)];
             }
         }
     }

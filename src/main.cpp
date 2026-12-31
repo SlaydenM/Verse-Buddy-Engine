@@ -21,7 +21,6 @@
 #include <chrono>
 
 using PhoneticKey = GlobalState::PhoneticKey;
-using SegmentTarget = GlobalState::SegmentTarget;
 
 namespace {
 
@@ -29,7 +28,7 @@ std::string buildNextText(const GlobalState::Data& state) {
     const auto& words = state.passage.words;
     const auto& spacing = state.passage.spacing;
     const std::size_t start = static_cast<std::size_t>(
-        std::clamp(state.cursor_a, 0, static_cast<int>(words.size())));
+        std::clamp(state.cursor, 0, static_cast<int>(words.size())));
     const bool has_spacing = spacing.size() == words.size();
 
     std::string out;
@@ -97,17 +96,9 @@ int main() {
             ws_session.send(delta);
         };
 
-        // Route tentative (unsettled) matches directly to WebSocket without mutating GlobalState
-        matching_service.set_tentative_callback([&ws_session](const std::string& json) {
-            ws_session.sendJson(json);
-        });
-
         // Session handlers
         session_handlers.onConnect = [&]() {
             const auto passage = GlobalState::instance().getPassage();
-            std::vector<PhoneticKey> keys = matching_service.get_phonetic_keys(passage.words);
-
-            GlobalState::instance().setSegmentPhoneticKeys(SegmentTarget::Passage, keys);
 
             const std::string passage_text =
                 matching::MatchingService::join_with_spacing(passage.words, passage.spacing);
@@ -165,6 +156,7 @@ int main() {
             }
             auto res = asr_service.processAudio(data, bytes);
             if (res.has_transcript) {
+                std::cout << "[Main] ASR transcript: " << res.text << std::endl;
                 auto words = matching::MatchingService::split_words(res.text);
                 matching_service.find_matches(words, res.is_final);
             }
@@ -236,11 +228,11 @@ int main() {
             }
 
             const auto snapshot = GlobalState::instance().snapshot();
-            if (snapshot.prompts.empty()) {
+            if (snapshot.settled_prompts.empty()) {
                 return;
             }
 
-            const std::string trailing_red = extractTrailingRedWords(snapshot.prompts.back());
+            const std::string trailing_red = extractTrailingRedWords(snapshot.settled_prompts.back());
             if (!trailing_red.empty()) {
                 std::cout << "[Main] Routing trailing red prompt words to dialogue: "
                           << trailing_red << std::endl;

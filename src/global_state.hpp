@@ -15,8 +15,6 @@
 
 class GlobalState {
 public:
-    static constexpr std::size_t kMaxPrompts = 5;
-
     struct PhoneticKey {
         std::string word;
         std::string primary;
@@ -36,22 +34,36 @@ public:
         std::vector<std::string> spacing;
         std::vector<char> matches;
         std::vector<bool> order;
-        bool is_settled = false;
-        int start_idx = 0;
-        int end_idx = 0;
-        std::vector<PhoneticKey> phonetic_keys;
 
         bool operator==(const Segment& other) const {
             return words == other.words &&
                    spacing == other.spacing &&
                    matches == other.matches &&
-                   order == other.order &&
-                   is_settled == other.is_settled &&
-                   start_idx == other.start_idx &&
-                   end_idx == other.end_idx &&
-                   phonetic_keys == other.phonetic_keys;
+                   order == other.order;
         }
         bool operator!=(const Segment& other) const { return !(*this == other); }
+    };
+
+    struct Prompt : public Segment {
+        int start_idx = 0;
+        std::vector<char> diff_matches;
+        std::vector<bool> diff_order;
+        std::vector<PhoneticKey> phonetic_keys;
+        std::int64_t timestamp = 0; // Unix epoch timestamp in milliseconds
+        std::string status;
+        std::string question_type;
+
+        bool operator==(const Prompt& other) const {
+            return Segment::operator==(other) &&
+                   start_idx == other.start_idx &&
+                   diff_matches == other.diff_matches &&
+                   diff_order == other.diff_order &&
+                   phonetic_keys == other.phonetic_keys &&
+                   timestamp == other.timestamp &&
+                   status == other.status &&
+                   question_type == other.question_type;
+        }
+        bool operator!=(const Prompt& other) const { return !(*this == other); }
     };
 
     struct DialogueResponse {
@@ -99,28 +111,23 @@ public:
 
     struct Data {
         Segment passage;
-        std::vector<Segment> prompts;
+        std::vector<Segment> settled_prompts;
+        std::vector<Prompt> unsettled_prompts;
         std::vector<DialogueResponse> dialogue_responses;
-        int cursor_a = 0;
-        int cursor_b = 0;
+        int cursor = 0;
         HistoricalContext historical_context;
         std::vector<Diagnostics> verse_diagnostics;
     };
 
     enum class Field {
         Passage,
-        Prompts,
+        SettledPrompts,
+        UnsettledPrompts,
         DialogueResponses,
-        CursorA,
-        CursorB,
+        Cursor,
         HistoricalContext,
         VerseDiagnostics,
         Multiple
-    };
-
-    enum class SegmentTarget {
-        Passage,
-        Prompt
     };
 
     using ListenerId = std::uint64_t;
@@ -147,41 +154,59 @@ public:
     // --- Getters ---
 
     Segment getPassage() const;
-    std::vector<Segment> getPrompts() const;
+    std::vector<Segment> getSettledPrompts() const;
+    std::vector<Prompt> getUnsettledPrompts() const;
     std::vector<DialogueResponse> getDialogueResponses() const;
-    int getCursorA() const;
-    int getCursorB() const;
+    int getCursor() const;
     HistoricalContext getHistoricalContext() const;
     std::vector<Diagnostics> getVerseDiagnostics() const;
     Diagnostics getVerseDiagnosticsAt(std::size_t verse_idx) const;
     Data snapshot() const;
 
-    // --- Top-Level Setters ---
+    // --- Top-Level Setters & Prompt Lifecycle ---
 
     void setPassage(Segment value);
-    void setPrompts(std::vector<Segment> value);
-    void appendPrompt(Segment entry);
-    void setCursorA(int value);
-    void setCursorB(int value);
+    void setSettledPrompts(std::vector<Segment> value);
+    void setUnsettledPrompts(std::vector<Prompt> value);
+    void updateUnsettledPrompts(std::vector<Prompt> value);
+    void movePrompts();
+    void setCursor(int value);
 
-    // Whole-object setters (no individual field setters per design)
+    // Whole-object setters (no individual attribute setters for DialogueResponse / HistoricalContext / PhoneticKey)
     void setDialogueResponses(std::vector<DialogueResponse> value);
     void appendDialogueResponse(DialogueResponse entry);
     void setHistoricalContext(HistoricalContext value);
     void setVerseDiagnostics(std::vector<Diagnostics> value);
 
-    // --- Individual Segment Setters (Passage or latest Prompt) ---
+    // --- Individual Attribute Setters: Passage ---
 
-    void setSegmentWords(SegmentTarget target, std::vector<std::string> value);
-    void setSegmentSpacing(SegmentTarget target, std::vector<std::string> value);
-    void setSegmentMatches(SegmentTarget target, std::vector<char> value);
-    void setSegmentOrder(SegmentTarget target, std::vector<bool> value);
-    void setSegmentIsSettled(SegmentTarget target, bool value);
-    void setSegmentStartIdx(SegmentTarget target, int value);
-    void setSegmentEndIdx(SegmentTarget target, int value);
-    void setSegmentPhoneticKeys(SegmentTarget target, std::vector<PhoneticKey> value);
+    void setPassageWords(std::vector<std::string> value);
+    void setPassageSpacing(std::vector<std::string> value);
+    void setPassageMatches(std::vector<char> value);
+    void setPassageOrder(std::vector<bool> value);
 
-    // --- Individual Diagnostics Setters (per verse index) ---
+    // --- Individual Attribute Setters: Settled Prompts (per index) ---
+
+    void setSettledPromptWords(std::size_t prompt_idx, std::vector<std::string> value);
+    void setSettledPromptSpacing(std::size_t prompt_idx, std::vector<std::string> value);
+    void setSettledPromptMatches(std::size_t prompt_idx, std::vector<char> value);
+    void setSettledPromptOrder(std::size_t prompt_idx, std::vector<bool> value);
+
+    // --- Individual Attribute Setters: Unsettled Prompts (per index) ---
+
+    void setUnsettledPromptWords(std::size_t prompt_idx, std::vector<std::string> value);
+    void setUnsettledPromptSpacing(std::size_t prompt_idx, std::vector<std::string> value);
+    void setUnsettledPromptMatches(std::size_t prompt_idx, std::vector<char> value);
+    void setUnsettledPromptOrder(std::size_t prompt_idx, std::vector<bool> value);
+    void setUnsettledPromptStartIdx(std::size_t prompt_idx, int value);
+    void setUnsettledPromptDiffMatches(std::size_t prompt_idx, std::vector<char> value);
+    void setUnsettledPromptDiffOrder(std::size_t prompt_idx, std::vector<bool> value);
+    void setUnsettledPromptPhoneticKeys(std::size_t prompt_idx, std::vector<PhoneticKey> value);
+    void setUnsettledPromptTimestamp(std::size_t prompt_idx, std::int64_t value);
+    void setUnsettledPromptStatus(std::size_t prompt_idx, std::string value);
+    void setUnsettledPromptQuestionType(std::size_t prompt_idx, std::string value);
+
+    // --- Individual Attribute Setters: Diagnostics (per verse index) ---
 
     void setVerseMastery(std::size_t verse_idx, float value);
     void setVerseFluency(std::size_t verse_idx, float value);
@@ -218,7 +243,6 @@ public:
                 std::unique_lock<std::shared_mutex> lock(mutex_);
                 Data prev = data_;
                 func(data_);
-                enforcePromptLimit(data_);
                 curr = data_;
                 diffJson = serializeDiffJson(prev, curr);
             }
@@ -228,7 +252,6 @@ public:
                 std::unique_lock<std::shared_mutex> lock(mutex_);
                 Data prev = data_;
                 auto res = func(data_);
-                enforcePromptLimit(data_);
                 curr = data_;
                 diffJson = serializeDiffJson(prev, curr);
                 return res;
@@ -247,7 +270,8 @@ private:
 
     GlobalState() = default;
 
-    static void enforcePromptLimit(Data& d);
+    static Segment& ensureSettledPrompt(Data& d, std::size_t prompt_idx);
+    static Prompt& ensureUnsettledPrompt(Data& d, std::size_t prompt_idx);
     static Diagnostics& ensureVerseDiagnostics(Data& d, std::size_t verse_idx);
     void notifyAll(Field changedField, const Data& snapshot, const std::string& diffJson);
 
@@ -261,8 +285,7 @@ private:
 };
 
 namespace GlobalStateTest {
-    void incrementCursorA(int delta = 1);
-    void incrementCursorB(int delta = 1);
+    void incrementCursor(int delta = 1);
     char appendRandomMatch();
     float incrementMastery(std::size_t verse_idx, float delta = 0.1f);
     float appendRandomChallengeScore(std::size_t verse_idx, float minScore = 0.0f, float maxScore = 100.0f);

@@ -50,25 +50,81 @@ std::string serializeCharVec(const std::vector<char>& vec) {
     return out;
 }
 
-// Serializes only the client-facing Segment fields (omits backend-only phonetic_keys)
+// Serializes client-facing Segment fields.
 std::string serializeClientSegment(const GlobalState::Segment& seg) {
     return std::string(R"({"words":)") + serializeStringVec(seg.words) +
            R"(,"spacing":)" + serializeStringVec(seg.spacing) +
            R"(,"matches":)" + serializeCharVec(seg.matches) +
-           R"(,"order":)" + serializeBoolVec(seg.order) +
-           R"(,"is_settled":)" + (seg.is_settled ? "true" : "false") +
-           R"(,"start_idx":)" + std::to_string(seg.start_idx) +
-           R"(,"end_idx":)" + std::to_string(seg.end_idx) + "}";
+           R"(,"order":)" + serializeBoolVec(seg.order) + "}";
+}
+
+// Serializes unsettled Prompt fields for client display/overlay (omits phonetic_keys).
+std::string serializeClientPrompt(const GlobalState::Prompt& prompt) {
+    return std::string(R"({"words":)") + serializeStringVec(prompt.words) +
+           R"(,"spacing":)" + serializeStringVec(prompt.spacing) +
+           R"(,"matches":)" + serializeCharVec(prompt.matches) +
+           R"(,"order":)" + serializeBoolVec(prompt.order) +
+           R"(,"start_idx":)" + std::to_string(prompt.start_idx) +
+           R"(,"diff_matches":)" + serializeCharVec(prompt.diff_matches) +
+           R"(,"diff_order":)" + serializeBoolVec(prompt.diff_order) +
+           R"(,"timestamp":)" + std::to_string(prompt.timestamp) +
+           R"(,"status":)" + quoteJson(prompt.status) +
+           R"(,"question_type":)" + quoteJson(prompt.question_type) + "}";
+}
+
+std::string serializeClientSegmentVec(const std::vector<GlobalState::Segment>& vec) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < vec.size(); ++i) {
+        if (i > 0) out += ',';
+        out += serializeClientSegment(vec[i]);
+    }
+    out += ']';
+    return out;
+}
+
+std::string serializeClientPromptVec(const std::vector<GlobalState::Prompt>& vec) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < vec.size(); ++i) {
+        if (i > 0) out += ',';
+        out += serializeClientPrompt(vec[i]);
+    }
+    out += ']';
+    return out;
 }
 
 bool clientSegmentEquals(const GlobalState::Segment& a, const GlobalState::Segment& b) {
     return a.words == b.words &&
            a.spacing == b.spacing &&
            a.matches == b.matches &&
-           a.order == b.order &&
-           a.is_settled == b.is_settled &&
+           a.order == b.order;
+}
+
+bool clientPromptEquals(const GlobalState::Prompt& a, const GlobalState::Prompt& b) {
+    return clientSegmentEquals(a, b) &&
            a.start_idx == b.start_idx &&
-           a.end_idx == b.end_idx;
+           a.diff_matches == b.diff_matches &&
+           a.diff_order == b.diff_order &&
+           a.timestamp == b.timestamp &&
+           a.status == b.status &&
+           a.question_type == b.question_type;
+}
+
+bool clientSegmentVecEquals(const std::vector<GlobalState::Segment>& a,
+                            const std::vector<GlobalState::Segment>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!clientSegmentEquals(a[i], b[i])) return false;
+    }
+    return true;
+}
+
+bool clientPromptVecEquals(const std::vector<GlobalState::Prompt>& a,
+                           const std::vector<GlobalState::Prompt>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!clientPromptEquals(a[i], b[i])) return false;
+    }
+    return true;
 }
 
 std::string serializeDialogueResponses(const std::vector<GlobalState::DialogueResponse>& vec) {
@@ -83,16 +139,7 @@ std::string serializeDialogueResponses(const std::vector<GlobalState::DialogueRe
     return out;
 }
 
-GlobalState::Segment latestPromptOrEmpty(const GlobalState::Data& d) {
-    return d.prompts.empty() ? GlobalState::Segment{} : d.prompts.back();
-}
-
-GlobalState::Segment parseSegment(const nlohmann::json& segObj) {
-    GlobalState::Segment seg;
-    if (!segObj.is_object()) {
-        return seg;
-    }
-
+void parseSegmentFields(const nlohmann::json& segObj, GlobalState::Segment& seg) {
     if (segObj.contains("words") && segObj.at("words").is_array()) {
         for (const auto& item : segObj.at("words")) {
             if (item.is_string()) seg.words.push_back(item.get<std::string>());
@@ -118,44 +165,59 @@ GlobalState::Segment parseSegment(const nlohmann::json& segObj) {
             if (item.is_boolean()) seg.order.push_back(item.get<bool>());
         }
     }
-    if (segObj.contains("is_settled") && segObj.at("is_settled").is_boolean()) {
-        seg.is_settled = segObj.at("is_settled").get<bool>();
+}
+
+GlobalState::Segment parseSegment(const nlohmann::json& segObj) {
+    GlobalState::Segment seg;
+    if (!segObj.is_object()) {
+        return seg;
     }
-    if (segObj.contains("start_idx") && segObj.at("start_idx").is_number()) {
-        seg.start_idx = segObj.at("start_idx").get<int>();
+    parseSegmentFields(segObj, seg);
+    return seg;
+}
+
+GlobalState::Prompt parsePrompt(const nlohmann::json& obj) {
+    GlobalState::Prompt p;
+    if (!obj.is_object()) {
+        return p;
     }
-    if (segObj.contains("end_idx") && segObj.at("end_idx").is_number()) {
-        seg.end_idx = segObj.at("end_idx").get<int>();
+    parseSegmentFields(obj, p);
+
+    if (obj.contains("start_idx") && obj.at("start_idx").is_number()) {
+        p.start_idx = obj.at("start_idx").get<int>();
     }
-    if (segObj.contains("phonetic_keys") && segObj.at("phonetic_keys").is_array()) {
-        for (const auto& item : segObj.at("phonetic_keys")) {
+    if (obj.contains("diff_matches") && obj.at("diff_matches").is_array()) {
+        for (const auto& item : obj.at("diff_matches")) {
+            if (item.is_string()) {
+                const auto s = item.get<std::string>();
+                if (!s.empty()) p.diff_matches.push_back(s[0]);
+            } else if (item.is_number()) {
+                p.diff_matches.push_back(static_cast<char>(item.get<int>()));
+            }
+        }
+    }
+    if (obj.contains("diff_order") && obj.at("diff_order").is_array()) {
+        for (const auto& item : obj.at("diff_order")) {
+            if (item.is_boolean()) p.diff_order.push_back(item.get<bool>());
+        }
+    }
+    if (obj.contains("phonetic_keys") && obj.at("phonetic_keys").is_array()) {
+        for (const auto& item : obj.at("phonetic_keys")) {
             if (item.is_object()) {
                 GlobalState::PhoneticKey pk;
                 pk.word = getStringOrEmpty(item, "word");
                 pk.primary = getStringOrEmpty(item, "primary");
                 pk.secondary = getStringOrEmpty(item, "secondary");
-                seg.phonetic_keys.push_back(std::move(pk));
+                p.phonetic_keys.push_back(std::move(pk));
             }
         }
     }
-
-    return seg;
-}
-
-GlobalState::Segment& resolveSegment(GlobalState::Data& d, GlobalState::SegmentTarget target) {
-    if (target == GlobalState::SegmentTarget::Passage) {
-        return d.passage;
+    if (obj.contains("timestamp") && obj.at("timestamp").is_number_integer()) {
+        p.timestamp = obj.at("timestamp").get<std::int64_t>();
     }
-    if (d.prompts.empty()) {
-        d.prompts.emplace_back();
-    }
-    return d.prompts.back();
-}
-
-GlobalState::Field resolveSegmentField(GlobalState::SegmentTarget target) {
-    return target == GlobalState::SegmentTarget::Passage
-        ? GlobalState::Field::Passage
-        : GlobalState::Field::Prompts;
+    p.status = getStringOrEmpty(obj, "status");
+    p.question_type = getStringOrEmpty(obj, "question_type");
+    return p;
 }
 
 } // namespace
@@ -169,11 +231,18 @@ GlobalState& GlobalState::instance() {
     return state;
 }
 
-void GlobalState::enforcePromptLimit(Data& d) {
-    if (d.prompts.size() > kMaxPrompts) {
-        const auto excess = static_cast<std::ptrdiff_t>(d.prompts.size() - kMaxPrompts);
-        d.prompts.erase(d.prompts.begin(), d.prompts.begin() + excess);
+GlobalState::Segment& GlobalState::ensureSettledPrompt(Data& d, std::size_t prompt_idx) {
+    if (prompt_idx >= d.settled_prompts.size()) {
+        d.settled_prompts.resize(prompt_idx + 1);
     }
+    return d.settled_prompts[prompt_idx];
+}
+
+GlobalState::Prompt& GlobalState::ensureUnsettledPrompt(Data& d, std::size_t prompt_idx) {
+    if (prompt_idx >= d.unsettled_prompts.size()) {
+        d.unsettled_prompts.resize(prompt_idx + 1);
+    }
+    return d.unsettled_prompts[prompt_idx];
 }
 
 GlobalState::Diagnostics& GlobalState::ensureVerseDiagnostics(Data& d, std::size_t verse_idx) {
@@ -250,9 +319,14 @@ GlobalState::Segment GlobalState::getPassage() const {
     return data_.passage;
 }
 
-std::vector<GlobalState::Segment> GlobalState::getPrompts() const {
+std::vector<GlobalState::Segment> GlobalState::getSettledPrompts() const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return data_.prompts;
+    return data_.settled_prompts;
+}
+
+std::vector<GlobalState::Prompt> GlobalState::getUnsettledPrompts() const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return data_.unsettled_prompts;
 }
 
 std::vector<GlobalState::DialogueResponse> GlobalState::getDialogueResponses() const {
@@ -260,14 +334,9 @@ std::vector<GlobalState::DialogueResponse> GlobalState::getDialogueResponses() c
     return data_.dialogue_responses;
 }
 
-int GlobalState::getCursorA() const {
+int GlobalState::getCursor() const {
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    return data_.cursor_a;
-}
-
-int GlobalState::getCursorB() const {
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    return data_.cursor_b;
+    return data_.cursor;
 }
 
 GlobalState::HistoricalContext GlobalState::getHistoricalContext() const {
@@ -293,38 +362,55 @@ GlobalState::Data GlobalState::snapshot() const {
     return data_;
 }
 
-// --- Top-Level Setters ---
+// --- Top-Level Setters & Prompt Lifecycle ---
 
 void GlobalState::setPassage(Segment value) {
     withWriteLock([&](Data& d) { d.passage = std::move(value); }, Field::Passage);
 }
 
-void GlobalState::setPrompts(std::vector<Segment> value) {
+void GlobalState::setSettledPrompts(std::vector<Segment> value) {
     withWriteLock(
-        [&](Data& d) {
-            d.prompts = std::move(value);
-            enforcePromptLimit(d);
-        },
-        Field::Prompts
+        [&](Data& d) { d.settled_prompts = std::move(value); },
+        Field::SettledPrompts
     );
 }
 
-void GlobalState::appendPrompt(Segment entry) {
+void GlobalState::setUnsettledPrompts(std::vector<Prompt> value) {
+    for (auto& p : value) {
+        p.order.back() = false;
+    }
     withWriteLock(
-        [&](Data& d) {
-            d.prompts.push_back(std::move(entry));
-            enforcePromptLimit(d);
-        },
-        Field::Prompts
+        [&](Data& d) { d.unsettled_prompts = std::move(value); },
+        Field::UnsettledPrompts
     );
 }
 
-void GlobalState::setCursorA(int value) {
-    withWriteLock([&](Data& d) { d.cursor_a = value; }, Field::CursorA);
+void GlobalState::updateUnsettledPrompts(std::vector<Prompt> value) {
+    withWriteLock(
+        [&](Data& d) { d.unsettled_prompts = std::move(value); },
+        Field::UnsettledPrompts
+    );
 }
 
-void GlobalState::setCursorB(int value) {
-    withWriteLock([&](Data& d) { d.cursor_b = value; }, Field::CursorB);
+void GlobalState::movePrompts() {
+    withWriteLock(
+        [](Data& d) {
+            for (const auto& prompt : d.unsettled_prompts) {
+                Segment settled;
+                settled.words = prompt.words;
+                settled.spacing = prompt.spacing;
+                settled.matches = prompt.matches;
+                settled.order = prompt.order;
+                d.settled_prompts.push_back(std::move(settled));
+            }
+            d.unsettled_prompts.clear();
+        },
+        Field::Multiple
+    );
+}
+
+void GlobalState::setCursor(int value) {
+    withWriteLock([&](Data& d) { d.cursor = value; }, Field::Cursor);
 }
 
 void GlobalState::setDialogueResponses(std::vector<DialogueResponse> value) {
@@ -355,65 +441,134 @@ void GlobalState::setVerseDiagnostics(std::vector<Diagnostics> value) {
     );
 }
 
-// --- Individual Segment Setters ---
+// --- Individual Attribute Setters: Passage ---
 
-void GlobalState::setSegmentWords(SegmentTarget target, std::vector<std::string> value) {
+void GlobalState::setPassageWords(std::vector<std::string> value) {
+    withWriteLock([&](Data& d) { d.passage.words = std::move(value); }, Field::Passage);
+}
+
+void GlobalState::setPassageSpacing(std::vector<std::string> value) {
+    withWriteLock([&](Data& d) { d.passage.spacing = std::move(value); }, Field::Passage);
+}
+
+void GlobalState::setPassageMatches(std::vector<char> value) {
+    withWriteLock([&](Data& d) { d.passage.matches = std::move(value); }, Field::Passage);
+}
+
+void GlobalState::setPassageOrder(std::vector<bool> value) {
+    withWriteLock([&](Data& d) { d.passage.order = std::move(value); }, Field::Passage);
+}
+
+// --- Individual Attribute Setters: Settled Prompts ---
+
+void GlobalState::setSettledPromptWords(std::size_t prompt_idx, std::vector<std::string> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).words = std::move(value); },
-        resolveSegmentField(target)
+        [prompt_idx, &value](Data& d) { ensureSettledPrompt(d, prompt_idx).words = std::move(value); },
+        Field::SettledPrompts
     );
 }
 
-void GlobalState::setSegmentSpacing(SegmentTarget target, std::vector<std::string> value) {
+void GlobalState::setSettledPromptSpacing(std::size_t prompt_idx, std::vector<std::string> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).spacing = std::move(value); },
-        resolveSegmentField(target)
+        [prompt_idx, &value](Data& d) { ensureSettledPrompt(d, prompt_idx).spacing = std::move(value); },
+        Field::SettledPrompts
     );
 }
 
-void GlobalState::setSegmentMatches(SegmentTarget target, std::vector<char> value) {
+void GlobalState::setSettledPromptMatches(std::size_t prompt_idx, std::vector<char> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).matches = std::move(value); },
-        resolveSegmentField(target)
+        [prompt_idx, &value](Data& d) { ensureSettledPrompt(d, prompt_idx).matches = std::move(value); },
+        Field::SettledPrompts
     );
 }
 
-void GlobalState::setSegmentOrder(SegmentTarget target, std::vector<bool> value) {
+void GlobalState::setSettledPromptOrder(std::size_t prompt_idx, std::vector<bool> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).order = std::move(value); },
-        resolveSegmentField(target)
+        [prompt_idx, &value](Data& d) { ensureSettledPrompt(d, prompt_idx).order = std::move(value); },
+        Field::SettledPrompts
     );
 }
 
-void GlobalState::setSegmentIsSettled(SegmentTarget target, bool value) {
+// --- Individual Attribute Setters: Unsettled Prompts ---
+
+void GlobalState::setUnsettledPromptWords(std::size_t prompt_idx, std::vector<std::string> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).is_settled = value; },
-        resolveSegmentField(target)
+        [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).words = std::move(value); },
+        Field::UnsettledPrompts
     );
 }
 
-void GlobalState::setSegmentStartIdx(SegmentTarget target, int value) {
+void GlobalState::setUnsettledPromptSpacing(std::size_t prompt_idx, std::vector<std::string> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).start_idx = value; },
-        resolveSegmentField(target)
+        [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).spacing = std::move(value); },
+        Field::UnsettledPrompts
     );
 }
 
-void GlobalState::setSegmentEndIdx(SegmentTarget target, int value) {
+void GlobalState::setUnsettledPromptMatches(std::size_t prompt_idx, std::vector<char> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).end_idx = value; },
-        resolveSegmentField(target)
+        [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).matches = std::move(value); },
+        Field::UnsettledPrompts
     );
 }
 
-void GlobalState::setSegmentPhoneticKeys(SegmentTarget target, std::vector<PhoneticKey> value) {
+void GlobalState::setUnsettledPromptOrder(std::size_t prompt_idx, std::vector<bool> value) {
     withWriteLock(
-        [&](Data& d) { resolveSegment(d, target).phonetic_keys = std::move(value); },
-        resolveSegmentField(target)
+        [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).order = std::move(value); },
+        Field::UnsettledPrompts
     );
 }
 
-// --- Individual Diagnostics Setters ---
+void GlobalState::setUnsettledPromptStartIdx(std::size_t prompt_idx, int value) {
+    withWriteLock(
+        [prompt_idx, value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).start_idx = value; },
+        Field::UnsettledPrompts
+    );
+}
+
+void GlobalState::setUnsettledPromptDiffMatches(std::size_t prompt_idx, std::vector<char> value) {
+    withWriteLock(
+        [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).diff_matches = std::move(value); },
+        Field::UnsettledPrompts
+    );
+}
+
+void GlobalState::setUnsettledPromptDiffOrder(std::size_t prompt_idx, std::vector<bool> value) {
+    withWriteLock(
+        [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).diff_order = std::move(value); },
+        Field::UnsettledPrompts
+    );
+}
+
+void GlobalState::setUnsettledPromptPhoneticKeys(std::size_t prompt_idx, std::vector<PhoneticKey> value) {
+    withWriteLock(
+        [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).phonetic_keys = std::move(value); },
+        Field::UnsettledPrompts
+    );
+}
+
+void GlobalState::setUnsettledPromptTimestamp(std::size_t prompt_idx, std::int64_t value) {
+    withWriteLock(
+        [prompt_idx, value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).timestamp = value; },
+        Field::UnsettledPrompts
+    );
+}
+
+void GlobalState::setUnsettledPromptStatus(std::size_t prompt_idx, std::string value) {
+    withWriteLock(
+        [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).status = std::move(value); },
+        Field::UnsettledPrompts
+    );
+}
+
+void GlobalState::setUnsettledPromptQuestionType(std::size_t prompt_idx, std::string value) {
+    withWriteLock(
+        [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).question_type = std::move(value); },
+        Field::UnsettledPrompts
+    );
+}
+
+// --- Individual Attribute Setters: Diagnostics ---
 
 void GlobalState::setVerseMastery(std::size_t verse_idx, float value) {
     withWriteLock(
@@ -464,17 +619,18 @@ void GlobalState::loadFromJson(const nlohmann::json& stateObj, bool notify) {
     if (stateObj.contains("passage") && stateObj.at("passage").is_object()) {
         next.passage = parseSegment(stateObj.at("passage"));
     }
-    if (stateObj.contains("prompts") && stateObj.at("prompts").is_array()) {
-        for (const auto& item : stateObj.at("prompts")) {
+    if (stateObj.contains("settled_prompts") && stateObj.at("settled_prompts").is_array()) {
+        for (const auto& item : stateObj.at("settled_prompts")) {
             if (item.is_object()) {
-                next.prompts.push_back(parseSegment(item));
+                next.settled_prompts.push_back(parseSegment(item));
             }
         }
-        enforcePromptLimit(next);
-    } else if (stateObj.contains("prompt") && stateObj.at("prompt").is_object()) {
-        Segment p = parseSegment(stateObj.at("prompt"));
-        if (!p.words.empty()) {
-            next.prompts.push_back(std::move(p));
+    }
+    if (stateObj.contains("unsettled_prompts") && stateObj.at("unsettled_prompts").is_array()) {
+        for (const auto& item : stateObj.at("unsettled_prompts")) {
+            if (item.is_object()) {
+                next.unsettled_prompts.push_back(parsePrompt(item));
+            }
         }
     }
     if (stateObj.contains("dialogue_responses") && stateObj.at("dialogue_responses").is_array()) {
@@ -488,11 +644,8 @@ void GlobalState::loadFromJson(const nlohmann::json& stateObj, bool notify) {
             }
         }
     }
-    if (stateObj.contains("cursor_a") && stateObj.at("cursor_a").is_number()) {
-        next.cursor_a = stateObj.at("cursor_a").get<int>();
-    }
-    if (stateObj.contains("cursor_b") && stateObj.at("cursor_b").is_number()) {
-        next.cursor_b = stateObj.at("cursor_b").get<int>();
+    if (stateObj.contains("cursor") && stateObj.at("cursor").is_number()) {
+        next.cursor = stateObj.at("cursor").get<int>();
     }
     if (stateObj.contains("historical_context") && stateObj.at("historical_context").is_object()) {
         const auto& hc = stateObj.at("historical_context");
@@ -551,28 +704,25 @@ void GlobalState::reset() {
     withWriteLock([](Data& d) { d = Data{}; }, Field::Multiple);
 }
 
-// Emits ONLY frontend-visible fields: passage, prompt (singular latest), dialogue_responses, cursor_a, cursor_b
+// Emits ONLY frontend-visible fields: passage, settled_prompts, unsettled_prompts, dialogue_responses, cursor
 std::string GlobalState::serializeDiffJson(const Data& prev, const Data& curr) {
     std::vector<std::string> fields;
 
     if (!clientSegmentEquals(prev.passage, curr.passage)) {
         fields.push_back(R"("passage":)" + serializeClientSegment(curr.passage));
     }
-
-    const Segment prevPrompt = latestPromptOrEmpty(prev);
-    const Segment currPrompt = latestPromptOrEmpty(curr);
-    if (!clientSegmentEquals(prevPrompt, currPrompt)) {
-        fields.push_back(R"("prompt":)" + serializeClientSegment(currPrompt));
+    if (!clientSegmentVecEquals(prev.settled_prompts, curr.settled_prompts)) {
+        fields.push_back(R"("settled_prompts":)" + serializeClientSegmentVec(curr.settled_prompts));
     }
-
+    // TODO: replace with myers diff for unsettled prompts
+    if (!clientPromptVecEquals(prev.unsettled_prompts, curr.unsettled_prompts)) {
+        fields.push_back(R"("unsettled_prompts":)" + serializeClientPromptVec(curr.unsettled_prompts));
+    }
     if (prev.dialogue_responses != curr.dialogue_responses) {
         fields.push_back(R"("dialogue_responses":)" + serializeDialogueResponses(curr.dialogue_responses));
     }
-    if (prev.cursor_a != curr.cursor_a) {
-        fields.push_back(R"("cursor_a":)" + std::to_string(curr.cursor_a));
-    }
-    if (prev.cursor_b != curr.cursor_b) {
-        fields.push_back(R"("cursor_b":)" + std::to_string(curr.cursor_b));
+    if (prev.cursor != curr.cursor) {
+        fields.push_back(R"("cursor":)" + std::to_string(curr.cursor));
     }
 
     if (fields.empty()) {
@@ -591,20 +741,20 @@ std::string GlobalState::serializeDiffJson(const Data& prev, const Data& curr) {
 std::string GlobalState::serializeFullJson(const Data& data) {
     return std::string(R"({"type":"state_snapshot","state":{)") +
            R"("passage":)" + serializeClientSegment(data.passage) +
-           R"(,"prompt":)" + serializeClientSegment(latestPromptOrEmpty(data)) +
+           R"(,"settled_prompts":)" + serializeClientSegmentVec(data.settled_prompts) +
+           R"(,"unsettled_prompts":)" + serializeClientPromptVec(data.unsettled_prompts) +
            R"(,"dialogue_responses":)" + serializeDialogueResponses(data.dialogue_responses) +
-           R"(,"cursor_a":)" + std::to_string(data.cursor_a) +
-           R"(,"cursor_b":)" + std::to_string(data.cursor_b) +
+           R"(,"cursor":)" + std::to_string(data.cursor) +
            "}}";
 }
 
 const char* GlobalState::fieldToString(Field field) {
     switch (field) {
         case Field::Passage:           return "passage";
-        case Field::Prompts:           return "prompts";
+        case Field::SettledPrompts:    return "settled_prompts";
+        case Field::UnsettledPrompts:  return "unsettled_prompts";
         case Field::DialogueResponses: return "dialogue_responses";
-        case Field::CursorA:           return "cursor_a";
-        case Field::CursorB:           return "cursor_b";
+        case Field::Cursor:            return "cursor";
         case Field::HistoricalContext: return "historical_context";
         case Field::VerseDiagnostics:  return "verse_diagnostics";
         case Field::Multiple:          return "multiple";
@@ -625,17 +775,10 @@ namespace {
     }
 }
 
-void incrementCursorA(int delta) {
+void incrementCursor(int delta) {
     GlobalState::instance().withWriteLock(
-        [delta](GlobalState::Data& d) { d.cursor_a += delta; },
-        GlobalState::Field::CursorA
-    );
-}
-
-void incrementCursorB(int delta) {
-    GlobalState::instance().withWriteLock(
-        [delta](GlobalState::Data& d) { d.cursor_b += delta; },
-        GlobalState::Field::CursorB
+        [delta](GlobalState::Data& d) { d.cursor += delta; },
+        GlobalState::Field::Cursor
     );
 }
 
@@ -687,13 +830,10 @@ void loadSamplePassage() {
             d.passage.words = {"the", "quick", "brown", "fox", "jumps", "over", "the", "lazy", "dog"};
             d.passage.spacing = {" ", " ", " ", " ", " ", " ", " ", " ", "."};
             d.passage.order = {true, true, true, true, true, true, true, true, true};
-            d.passage.is_settled = false;
-            d.passage.start_idx = 0;
-            d.passage.end_idx = static_cast<int>(d.passage.words.size()) - 1;
-            d.prompts.clear();
+            d.settled_prompts.clear();
+            d.unsettled_prompts.clear();
             d.historical_context = {"Sample", "Sample typing/reading test passage.", {}};
-            d.cursor_a = 0;
-            d.cursor_b = 0;
+            d.cursor = 0;
         },
         GlobalState::Field::Multiple
     );
@@ -710,7 +850,7 @@ void runMultithreadedStressTest(int numThreads, int iterationsPerThread) {
     for (int t = 0; t < numThreads; ++t) {
         threads.emplace_back([iterationsPerThread]() {
             for (int i = 0; i < iterationsPerThread; ++i) {
-                incrementCursorA(1);
+                incrementCursor(1);
                 appendRandomMatch();
                 incrementMastery(0, 0.1f);
                 appendRandomChallengeScore(0);
