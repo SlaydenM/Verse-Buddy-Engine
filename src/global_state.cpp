@@ -69,7 +69,8 @@ std::string serializeClientPrompt(const GlobalState::Prompt& prompt) {
            R"(,"diff_order":)" + serializeBoolVec(prompt.diff_order) +
            R"(,"timestamp":)" + std::to_string(prompt.timestamp) +
            R"(,"status":)" + quoteJson(prompt.status) +
-           R"(,"question_type":)" + quoteJson(prompt.question_type) + "}";
+           R"(,"question_type":)" + quoteJson(prompt.question_type) +
+           R"(,"is_final":)" + (prompt.is_final ? "true" : "false") + "}";
 }
 
 std::string serializeClientSegmentVec(const std::vector<GlobalState::Segment>& vec) {
@@ -106,7 +107,8 @@ bool clientPromptEquals(const GlobalState::Prompt& a, const GlobalState::Prompt&
            a.diff_order == b.diff_order &&
            a.timestamp == b.timestamp &&
            a.status == b.status &&
-           a.question_type == b.question_type;
+           a.question_type == b.question_type &&
+           a.is_final == b.is_final;
 }
 
 bool clientSegmentVecEquals(const std::vector<GlobalState::Segment>& a,
@@ -217,6 +219,9 @@ GlobalState::Prompt parsePrompt(const nlohmann::json& obj) {
     }
     p.status = getStringOrEmpty(obj, "status");
     p.question_type = getStringOrEmpty(obj, "question_type");
+    if (obj.contains("is_final") && obj.at("is_final").is_boolean()) {
+        p.is_final = obj.at("is_final").get<bool>();
+    }
     return p;
 }
 
@@ -564,6 +569,13 @@ void GlobalState::setUnsettledPromptStatus(std::size_t prompt_idx, std::string v
 void GlobalState::setUnsettledPromptQuestionType(std::size_t prompt_idx, std::string value) {
     withWriteLock(
         [prompt_idx, &value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).question_type = std::move(value); },
+        Field::UnsettledPrompts
+    );
+}
+
+void GlobalState::setUnsettledPromptIsFinal(std::size_t prompt_idx, bool value) {
+    withWriteLock(
+        [prompt_idx, value](Data& d) { ensureUnsettledPrompt(d, prompt_idx).is_final = value; },
         Field::UnsettledPrompts
     );
 }

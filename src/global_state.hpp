@@ -52,6 +52,7 @@ public:
         std::int64_t timestamp = 0; // Unix epoch timestamp in milliseconds
         std::string status;
         std::string question_type;
+        bool is_final = false;
 
         bool operator==(const Prompt& other) const {
             return Segment::operator==(other) &&
@@ -61,7 +62,8 @@ public:
                    phonetic_keys == other.phonetic_keys &&
                    timestamp == other.timestamp &&
                    status == other.status &&
-                   question_type == other.question_type;
+                   question_type == other.question_type &&
+                   is_final == other.is_final;
         }
         bool operator!=(const Prompt& other) const { return !(*this == other); }
     };
@@ -205,6 +207,7 @@ public:
     void setUnsettledPromptTimestamp(std::size_t prompt_idx, std::int64_t value);
     void setUnsettledPromptStatus(std::size_t prompt_idx, std::string value);
     void setUnsettledPromptQuestionType(std::size_t prompt_idx, std::string value);
+    void setUnsettledPromptIsFinal(std::size_t prompt_idx, bool value);
 
     // --- Individual Attribute Setters: Diagnostics (per verse index) ---
 
