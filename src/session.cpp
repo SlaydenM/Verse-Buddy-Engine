@@ -240,10 +240,30 @@ private:
             } else if (msg.contains("input") && msg.at("input").is_string()) {
                 words = splitWhitespace(msg.at("input").get<std::string>());
             }
-            bool is_settled = msg.contains("is_settled") && msg.at("is_settled").is_boolean() ? msg.at("is_settled").get<bool>() : false;
+            if (msg.contains("auto_settle") && msg.at("auto_settle").is_boolean() &&
+                owner_.handlers_.onSetAutoSettle) {
+                owner_.handlers_.onSetAutoSettle(msg.at("auto_settle").get<bool>());
+            }
+            bool is_final = false;
+            if (msg.contains("is_final") && msg.at("is_final").is_boolean()) {
+                is_final = msg.at("is_final").get<bool>();
+            } else if (msg.contains("is_settled") && msg.at("is_settled").is_boolean()) {
+                is_final = msg.at("is_settled").get<bool>();
+            }
 
             if (owner_.handlers_.onInput) {
-                owner_.handlers_.onInput(words, is_settled);
+                owner_.handlers_.onInput(words, is_final);
+            }
+            return true;
+        }
+
+        if (type == "set_auto_settle") {
+            const bool enabled =
+                msg.contains("enabled") && msg.at("enabled").is_boolean()
+                    ? msg.at("enabled").get<bool>()
+                    : false;
+            if (owner_.handlers_.onSetAutoSettle) {
+                owner_.handlers_.onSetAutoSettle(enabled);
             }
             return true;
         }

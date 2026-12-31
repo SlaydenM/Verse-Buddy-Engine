@@ -118,6 +118,7 @@ int main() {
 
         session_handlers.onDisconnect = [&]() {
             session_active.store(false);
+            matching_service.cancel_all_classifications();
             if (asr_service.isActive()) {
                 asr_service.stop();
             }
@@ -138,12 +139,13 @@ int main() {
             auto final_res = asr_service.stop();
             if (final_res.has_transcript) {
                 auto words = matching::MatchingService::split_words(final_res.text);
-                matching_service.find_matches(words);
+                matching_service.find_matches(words, true);
             }
             std::cout << "[Main] Session stopped." << std::endl;
         };
 
         session_handlers.onReset = [&]() {
+            matching_service.cancel_all_classifications();
             if (asr_service.isActive()) {
                 asr_service.reset();
             }
@@ -216,28 +218,21 @@ int main() {
             });
         };
 
+        matching_service.set_question_callback([&](const std::string& question) {
+            std::cout << "[Main] Routing QUESTION prompt to dialogue: " << question << std::endl;
+            dispatchDialogueQuestion(question);
+        });
+
+        session_handlers.onSetAutoSettle = [&](bool enabled) {
+            matching_service.set_auto_settle(enabled);
+        };
+
         session_handlers.onQuestion = [&](const std::string& question) {
             dispatchDialogueQuestion(question);
         };
 
-        session_handlers.onInput = [&](const std::vector<std::string>& words, bool is_settled) {
-            matching_service.find_matches(words, is_settled);
-
-            if (!is_settled) {
-                return;
-            }
-
-            const auto snapshot = GlobalState::instance().snapshot();
-            if (snapshot.settled_prompts.empty()) {
-                return;
-            }
-
-            const std::string trailing_red = extractTrailingRedWords(snapshot.settled_prompts.back());
-            if (!trailing_red.empty()) {
-                std::cout << "[Main] Routing trailing red prompt words to dialogue: "
-                          << trailing_red << std::endl;
-                dispatchDialogueQuestion(trailing_red);
-            }
+        session_handlers.onInput = [&](const std::vector<std::string>& words, bool is_final) {
+            matching_service.find_matches(words, is_final);
         };
 
         ws_session.setHandlers(std::move(session_handlers));
